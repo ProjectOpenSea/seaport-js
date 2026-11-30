@@ -26,7 +26,7 @@ npm run lint:fix                 # biome autofix
 
 ## Conventions
 
-- viem is the only runtime dependency (a peer, `^2.24.0`). Do not add ethers or any other runtime dependency. If a change needs a newer viem API, raise the peer range; CI's `minimum-versions` job runs the suite on Node 20 with the lowest viem the range allows.
+- viem is the only runtime dependency (a peer, `^2.24.0`). Do not add ethers or any other runtime dependency. If a change needs a newer viem API, raise the peer range; CI's `minimum-versions` job runs the suite on Node 22 (the oldest supported LTS) with the lowest viem the range allows.
 - Amounts, identifiers, times, salts and counters are `bigint`; addresses are `Address`, byte strings `Hex`. No numeric strings in the API. Compare addresses with `isAddressEqual`, not `===`.
 - A check the library runs itself throws `SeaportError` with a code from `src/errors.ts`; add a code rather than throwing a plain `Error`. Contract reverts are left as viem's `ContractFunctionExecutionError`.
 - Order hashes and signatures must stay byte-identical to what Seaport verifies. `getOrderHash` is `hashStruct` over `EIP_712_ORDER_TYPE`; typed-data messages go through `toTypedOrderComponents` so the wallet sees only the declared fields. `test/utils/merkletree.spec.ts` and `test/utils/bulk-order-tree.spec.ts` pin roots and proofs: a change to those values is a bug, not a fixture update.

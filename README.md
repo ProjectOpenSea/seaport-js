@@ -33,7 +33,7 @@ Seaport.js talks to the Seaport contracts directly and knows nothing about OpenS
 
 ## Installation
 
-Seaport.js runs on [viem](https://viem.sh) 2.24 or newer, which is a peer dependency. Node.js 20 or newer is required.
+Seaport.js runs on [viem](https://viem.sh) 2.24 or newer, which is a peer dependency. Node.js 22 or newer is required.
 
 ```console
 npm install @opensea/seaport-js viem
