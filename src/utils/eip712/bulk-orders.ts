@@ -1,4 +1,3 @@
-import { keccak256, TypedDataEncoder, toUtf8Bytes } from "ethers"
 import { EIP_712_BULK_ORDER_TYPE } from "../../constants"
 import type { OrderComponents } from "../../types"
 import type { EIP712TypeDefinitions } from "./defaults"
@@ -41,19 +40,4 @@ export function getBulkOrderTree(
     height,
   )
   return tree
-}
-
-export function getBulkOrderTypeHash(height: number): string {
-  const types = getBulkOrderTypes(height)
-  const encoder = TypedDataEncoder.from(types)
-  const typeString = toUtf8Bytes(encoder.types.BulkOrder[0].type)
-  return keccak256(typeString)
-}
-
-export function getBulkOrderTypeHashes(maxHeight: number): string[] {
-  const typeHashes: string[] = []
-  for (let i = 0; i < maxHeight; i++) {
-    typeHashes.push(getBulkOrderTypeHash(i + 1))
-  }
-  return typeHashes
 }

@@ -37,7 +37,7 @@
   "types": "lib/index.d.ts",
   "dependencies": {
     "ethers": "^6.16.0",
-    "merkletreejs": "^0.6.0"
+    "viem": "^2.58.4"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
