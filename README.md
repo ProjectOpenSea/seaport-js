@@ -33,7 +33,7 @@ Seaport.js talks to the Seaport contracts directly and knows nothing about OpenS
 
 ## Installation
 
-Seaport.js runs on [viem](https://viem.sh), which is a peer dependency. Node.js 20 or newer is required.
+Seaport.js runs on [viem](https://viem.sh) 2.24 or newer, which is a peer dependency. Node.js 20 or newer is required.
 
 ```console
 npm install @opensea/seaport-js viem
@@ -92,11 +92,15 @@ const hash = await (await seaport.fulfillOrder({ order })).executeAllActions()
 const receipt = await seaport.publicClient.waitForTransactionReceipt({ hash })
 ```
 
-Each transaction action has `transactionMethods` with `transact()` (send, resolves to the hash), `simulate()`, `estimateGas()` and `buildTransaction()`. A Seaport revert is thrown as viem's `ContractFunctionExecutionError`, whose `ContractFunctionRevertedError` cause names the Seaport error.
+Both take optional `{ confirmations, timeout }` for the approval receipts.
+
+To create an order the offerer approves onchain instead of by signature, as a smart contract wallet may have to, run `executeApprovals()` and pass the create action's `orderComponents` to `validate()`. Neither asks the wallet for a signature.
+
+Each transaction action has `transactionMethods` with `transact()` (send, resolves to the hash), `simulate()`, `estimateGas()` and `buildTransaction()`. A Seaport revert is thrown as viem's `ContractFunctionExecutionError`, whose `ContractFunctionRevertedError` cause names the Seaport error. When one of the library's own checks fails first (an unknown conduit, a missing balance, an order already filled), it throws a `SeaportError` with a `code` to branch on.
 
 ### Exports
 
-- `@opensea/seaport-js` has `Seaport`, the types, the constants (`ItemType`, `OrderType`, Seaport and conduit addresses, `EIP_712_ORDER_TYPE`) and helpers such as `getOrderHash`, `getMaximumSizeForOrder`, `generateRandomSalt`, `MerkleTree`, `orderToJson` and `orderFromJson`.
+- `@opensea/seaport-js` has `Seaport`, the types, the constants (`ItemType`, `OrderType`, Seaport and conduit addresses, `EIP_712_ORDER_TYPE`) and helpers such as `getOrderHash`, `getMaximumSizeForOrder`, `generateRandomSalt`, `MerkleTree`, `orderToJson` and `orderFromJson`, and `SeaportError`.
 - `@opensea/seaport-js/abi` has `seaportAbi`, `conduitControllerAbi`, `conduitAbi`, `domainRegistryAbi`, `erc20Abi`, `erc721Abi` and `erc1155Abi`, typed `as const` for use with viem.
 
 ## Examples

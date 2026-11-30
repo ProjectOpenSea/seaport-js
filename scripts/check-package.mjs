@@ -1,6 +1,13 @@
 // Loads the built package through its own `exports` map, as a consumer would,
 // in both module systems. Run after `npm run build`.
-import { existsSync, readFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import {
+  copyFileSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs"
 import { createRequire } from "node:module"
 
 const pkg = JSON.parse(readFileSync("package.json", "utf8"))
@@ -28,6 +35,32 @@ for (const [specifier, names] of Object.entries(expected)) {
     if (!(name in esm)) failures.push(`ESM ${specifier} lacks ${name}`)
     if (!(name in cjs)) failures.push(`CJS ${specifier} lacks ${name}`)
   }
+}
+
+// seaport-core is a dev dependency, so it resolves here even if the build
+// stopped bundling it. Check the built files themselves instead.
+for (const file of readdirSync("lib")) {
+  const imports =
+    /(?:from\s*|import\s*\(\s*|require\s*\(\s*)["']seaport-core/
+  if (imports.test(readFileSync(`lib/${file}`, "utf8"))) {
+    failures.push(`lib/${file} still imports seaport-core`)
+  }
+}
+
+// Type-check consumer code against the built declarations, once as ESM and
+// once as CommonJS, through the package's own exports map.
+const smoke = "scripts/package-smoke"
+copyFileSync(`${smoke}/consumer.ts`, `${smoke}/consumer.mts`)
+copyFileSync(`${smoke}/consumer.ts`, `${smoke}/consumer.cts`)
+try {
+  execFileSync("npx", ["tsc", "-p", smoke], { stdio: "pipe" })
+} catch (error) {
+  failures.push(
+    `the built declarations do not type-check for a consumer:\n${error.stdout}`,
+  )
+} finally {
+  rmSync(`${smoke}/consumer.mts`)
+  rmSync(`${smoke}/consumer.cts`)
 }
 
 if (failures.length) {
