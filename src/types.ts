@@ -14,17 +14,18 @@ export type SeaportConfig = {
   /**
    * Reads chain state, simulates and estimates. Required.
    *
-   * The chain is left open (`any`) on purpose: viem's client types are
-   * invariant in the chain, so a client for a chain with its own formatters
-   * (Base, Optimism, zkSync) would not fit `Chain | undefined`.
+   * The chain and account are left open (`any`) on purpose: viem's client
+   * types are invariant in both, so a client for a chain with its own
+   * formatters (Base, Optimism, zkSync), or a wallet client extended with
+   * public actions, would not fit `Chain | undefined` or `undefined`.
    */
-  publicClient: PublicClient<Transport, any>
+  publicClient: PublicClient<Transport, any, any>
 
   /**
    * Signs orders and sends transactions. Optional: without one, orders can
    * still be built, hashed and checked, but not signed or sent.
    */
-  walletClient?: WalletClient<Transport, any, Account | undefined>
+  walletClient?: WalletClient<Transport, any, any>
 
   /**
    * Seconds added to the latest block time when working out the amount of an
