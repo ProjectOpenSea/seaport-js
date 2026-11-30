@@ -48,6 +48,19 @@ describe("criteria MerkleTree", () => {
     ])
   })
 
+  it("proves the last copy of a duplicate identifier, as merkletreejs did", () => {
+    expect(new MerkleTree(["1", "1", "2"]).getProof("1")).to.deep.eq([
+      "0x2a171b5bcd1449348c3e09a5424946b5e6d6f5471221941d585131d673952ee4",
+    ])
+    const tree = new MerkleTree(["1", "2", "2", "3", "3"])
+    expect(tree.getRoot()).to.eq(
+      "0xd4d747d472d68119e5798cca12af4be23c4ba772994f600458c6c16cf7b12621",
+    )
+    expect(tree.getProof("3")).to.deep.eq([
+      "0x0b5432665bd5ca3cc7c55a4aff48c4bb3a4bf0ea0a4bc2d1f40df66bc480ae02",
+    ])
+  })
+
   it("returns the '0' sentinel for an empty tree", () => {
     expect(new MerkleTree([]).getRoot()).to.eq("0")
   })

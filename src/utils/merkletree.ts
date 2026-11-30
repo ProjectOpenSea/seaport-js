@@ -45,7 +45,9 @@ export class MerkleTree {
   }
 
   getProof(identifier: bigint | string): Hex[] {
-    let index = this.layers[0].indexOf(hashIdentifier(identifier))
+    // With a duplicate identifier, prove the last copy, as merkletreejs did.
+    // Any copy verifies onchain, but this keeps proofs byte-identical to 5.x.
+    let index = this.layers[0].lastIndexOf(hashIdentifier(identifier))
     if (index === -1) {
       return []
     }
