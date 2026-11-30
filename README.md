@@ -17,8 +17,10 @@
 - [Synopsis](#synopsis)
 - [Installation](#installation)
 - [Getting started](#getting-started)
+  - [Values](#values)
   - [Configuration](#configuration)
   - [Use cases](#use-cases)
+  - [Exports](#exports)
 - [Examples](#examples)
 - [Contributing](#contributing)
 - [Security](#security)
@@ -31,52 +33,77 @@ Seaport.js talks to the Seaport contracts directly and knows nothing about OpenS
 
 ## Installation
 
-We recommend using [nvm](https://github.com/nvm-sh/nvm) to manage Node.js versions. Execute `nvm use`, if you have `nvm` installed.
-
-Then, in your project, run:
+Seaport.js runs on [viem](https://viem.sh), which is a peer dependency. Node.js 20 or newer is required.
 
 ```console
-npm install --save @opensea/seaport-js
+npm install @opensea/seaport-js viem
 ```
+
+The package ships ESM and CommonJS builds.
 
 ## Getting started
 
-Create a `Seaport` instance from an ethers provider or signer:
+Create a `Seaport` instance from a viem public client, plus a wallet client when you need to sign orders or send transactions:
 
 ```ts
 import { Seaport } from "@opensea/seaport-js"
-import { ethers } from "ethers"
+import { createPublicClient, createWalletClient, http } from "viem"
+import { privateKeyToAccount } from "viem/accounts"
+import { mainnet } from "viem/chains"
 
-const provider = new ethers.JsonRpcProvider(
-  "https://<network>.g.alchemy.com/v2/YOUR-API-KEY",
-)
+const transport = http("https://<network>.g.alchemy.com/v2/YOUR-API-KEY")
 
-const seaport = new Seaport(provider)
+const seaport = new Seaport({
+  publicClient: createPublicClient({ chain: mainnet, transport }),
+  walletClient: createWalletClient({
+    chain: mainnet,
+    transport,
+    account: privateKeyToAccount(PRIVATE_KEY),
+  }),
+})
 ```
 
-To connect through a browser wallet or sign with your own key, see [Examples](#examples). The public methods and their parameters are documented in [`src/seaport.ts`](src/seaport.ts).
+The public client does every read: balances, approvals, counters, order status, simulations and gas estimates. The wallet client signs orders and sends transactions; without one, you can still build, hash and check orders. Methods that sign or send act as the wallet client's account unless you pass `account` (an address or a viem `Account`).
+
+To connect through a browser wallet, see [Examples](#examples). The public methods and their parameters are documented in [`src/seaport.ts`](src/seaport.ts).
+
+### Values
+
+Amounts, token identifiers, times, salts and counters are `bigint`. Addresses are viem `Address` values and byte strings (`zoneHash`, `conduitKey`, signatures, proofs) are `Hex`. Orders that seaport-js returns use the same types, so convert them before `JSON.stringify` with `orderToJson`, and read an order from JSON (for example an API response) with `orderFromJson`.
 
 ### Configuration
 
-`Seaport` takes an optional second argument with settings. Every setting has a default, so you only pass the ones you want to change. [`examples/configuration.ts`](examples/configuration.ts) shows each of them in use.
+Besides `publicClient` and `walletClient`, the constructor takes optional settings. Every setting has a default, so you only pass the ones you want to change. [`examples/configuration.ts`](examples/configuration.ts) shows each of them in use.
 
 - `ascendingAmountFulfillmentBuffer` (default `300`) is the number of seconds added to the current block time when computing how much to pay for an item whose amount rises over time, so the fill still covers it if the transaction confirms later.
 - `balanceAndApprovalChecksOnOrderCreation` (default `true`) turns the offerer's balance and approval checks in `createOrder` and `createBulkOrders` on or off. When `false`, both skip the checks and return no approval actions.
 - `conduitKeyToConduit` (default: the OpenSea conduit only) adds mappings from conduit key to conduit address. Add one for each custom conduit you use, so approvals are checked against the right address.
-- `overrides.contractAddress` (default `0x0000000000000068F116a894984e2DB1123eB395`) is the Seaport contract address. The default is Seaport 1.6, deployed at the same address on every supported chain.
-- `overrides.seaportVersion` (default `"1.6"`) is the Seaport version in the EIP-712 domain used for signing. Set it to match `overrides.contractAddress`.
-- `overrides.domainRegistryAddress` (default `0x000000000DaD0DE04D2B2D4a5A74581EBA94124A`) is the domain registry contract address.
-- `overrides.defaultConduitKey` (default: the zero hash, meaning no conduit) is the conduit key used when you don't pass `conduitKey` to `createOrder`, `createBulkOrders`, `fulfillOrder` or `fulfillOrders`. With no conduit, approvals go to the Seaport contract itself.
+- `seaportAddress` (default `0x0000000000000068F116a894984e2DB1123eB395`) is the Seaport contract address. The default is Seaport 1.6, deployed at the same address on every supported chain.
+- `seaportVersion` (default `"1.6"`) is the Seaport version in the EIP-712 domain used for signing. Set it to match `seaportAddress`.
+- `domainRegistryAddress` (default `0x000000000DaD0DE04D2B2D4a5A74581EBA94124A`) is the domain registry contract address.
+- `defaultConduitKey` (default: the zero hash, meaning no conduit) is the conduit key used when you don't pass `conduitKey` to `createOrder`, `createBulkOrders`, `fulfillOrder` or `fulfillOrders`. With no conduit, approvals go to the Seaport contract itself.
 
 ### Use cases
 
-Most of the main flows return a _use case_. When you create an order with `createOrder`, the library checks the offerer's balances and approvals for the order's `offer`. If the offerer still needs to approve an asset contract, the use case's `actions` include an approval action to run first, so the trade can succeed later. `executeAllActions` runs every action in order and returns the result of the last one.
+Most of the main flows return a _use case_. When you create an order with `createOrder`, the library checks the offerer's balances and approvals for the order's `offer`. If the offerer still needs to approve an asset contract, the use case's `actions` include an approval action to run first, so the trade can succeed later. `executeAllActions` runs every action in order, waiting for each approval to be mined, and returns the result of the last one: the signed order for a create, or the transaction hash for a fulfillment.
+
+```ts
+const hash = await (await seaport.fulfillOrder({ order })).executeAllActions()
+const receipt = await seaport.publicClient.waitForTransactionReceipt({ hash })
+```
+
+Each transaction action has `transactionMethods` with `transact()` (send, resolves to the hash), `simulate()`, `estimateGas()` and `buildTransaction()`. A Seaport revert is thrown as viem's `ContractFunctionExecutionError`, whose `ContractFunctionRevertedError` cause names the Seaport error.
+
+### Exports
+
+- `@opensea/seaport-js` has `Seaport`, the types, the constants (`ItemType`, `OrderType`, Seaport and conduit addresses, `EIP_712_ORDER_TYPE`) and helpers such as `getOrderHash`, `getMaximumSizeForOrder`, `generateRandomSalt`, `MerkleTree`, `orderToJson` and `orderFromJson`.
+- `@opensea/seaport-js/abi` has `seaportAbi`, `conduitControllerAbi`, `conduitAbi`, `domainRegistryAbi`, `erc20Abi`, `erc721Abi` and `erc1155Abi`, typed `as const` for use with viem.
 
 ## Examples
 
 Each example is a TypeScript file in [`examples/`](examples) that CI type-checks against the library source, so it stays in step with the API.
 
-- [`rpc-provider.ts`](examples/rpc-provider.ts) connects through a JSON-RPC endpoint such as Alchemy.
+- [`rpc-provider.ts`](examples/rpc-provider.ts) connects to a JSON-RPC node that holds its own accounts, such as a local anvil node.
 - [`browser-provider.ts`](examples/browser-provider.ts) connects through an injected browser wallet such as MetaMask.
 - [`custom-signer.ts`](examples/custom-signer.ts) signs with a private key you hold.
 - [`configuration.ts`](examples/configuration.ts) passes every setting from the list above.
