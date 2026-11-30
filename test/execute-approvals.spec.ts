@@ -360,7 +360,7 @@ describeWithFixture(
         const { actions } = await seaport.fulfillOrder({
           order,
           account: fulfiller,
-          recipientAddress: recipient,
+          recipient: recipient,
         })
         expect(actions).to.have.lengthOf(1)
         const tx = await actions[0].transactionMethods.buildTransaction()

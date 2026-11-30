@@ -60,7 +60,7 @@ describeWithFixture(
             const { actions } = await seaport.fulfillOrder({
               order,
               account: fulfiller,
-              recipientAddress: recipient,
+              recipient: recipient,
             })
 
             expect(actions.length).to.eq(1)
@@ -90,7 +90,7 @@ describeWithFixture(
             const { actions } = await seaport.fulfillOrder({
               order,
               account: fulfiller,
-              recipientAddress: fulfiller,
+              recipient: fulfiller,
             })
 
             expect(actions.length).to.eq(1)
@@ -148,7 +148,7 @@ describeWithFixture(
             const { actions } = await seaport.fulfillOrder({
               order,
               account: fulfiller,
-              recipientAddress: recipient,
+              recipient: recipient,
             })
 
             const approvalAction = actions[0]
@@ -234,7 +234,7 @@ describeWithFixture(
             const { actions } = await seaport.fulfillOrder({
               order,
               account: fulfiller,
-              recipientAddress: recipient,
+              recipient: recipient,
             })
 
             const fulfillAction = actions[0]
@@ -288,7 +288,7 @@ describeWithFixture(
             const { actions } = await seaport.fulfillOrder({
               order,
               account: fulfiller,
-              recipientAddress: recipient,
+              recipient: recipient,
             })
 
             const approvalAction = actions[0]
@@ -385,7 +385,7 @@ describeWithFixture(
           seaport.fulfillOrder({
             order: bid,
             account: fulfiller,
-            recipientAddress: recipient,
+            recipient: recipient,
           }),
         ).to.be.rejectedWith("The fulfiller does not have the balances needed")
       })
@@ -416,7 +416,7 @@ describeWithFixture(
         const { actions } = await seaport.fulfillOrder({
           order: bid,
           account: fulfiller,
-          recipientAddress: fulfiller,
+          recipient: fulfiller,
         })
 
         const exchangeAction = actions.find(a => a.type === "exchange")!
@@ -476,7 +476,7 @@ describeWithFixture(
         const { actions } = await seaport.fulfillOrder({
           order,
           account: fulfiller,
-          recipientAddress: fulfiller,
+          recipient: fulfiller,
         })
 
         const exchangeAction = actions.find(a => a.type === "exchange")!

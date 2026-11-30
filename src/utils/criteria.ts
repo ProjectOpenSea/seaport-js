@@ -1,4 +1,5 @@
 import { Side } from "../constants"
+import { SeaportError } from "../errors"
 import type { CriteriaResolver, InputCriteria, Item, Order } from "../types"
 import { isCriteriaItem } from "./item"
 
@@ -56,7 +57,8 @@ export const generateCriteriaResolvers = ({
       ).get(item)
 
       if (!inputCriteria) {
-        throw new Error(
+        throw new SeaportError(
+          "MISSING_CRITERIA",
           "You must supply the appropriate criterias for criteria based items",
         )
       }

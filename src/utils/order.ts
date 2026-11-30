@@ -12,6 +12,7 @@ import {
   zeroAddress,
 } from "viem"
 import { ItemType, ONE_HUNDRED_PERCENT_BP } from "../constants"
+import { SeaportError } from "../errors"
 import type {
   ConsiderationItem,
   CreateInputItem,
@@ -98,7 +99,8 @@ export const deductFees = <T extends Item>(
       basisPoints < 0 ||
       basisPoints > Number(ONE_HUNDRED_PERCENT_BP)
     ) {
-      throw new Error(
+      throw new SeaportError(
+        "INVALID_FEE",
         `Fee basisPoints (${basisPoints}) must be a safe integer between 0 and ${ONE_HUNDRED_PERCENT_BP} (100%).`,
       )
     }
@@ -114,7 +116,8 @@ export const deductFees = <T extends Item>(
   // producing a negative consideration amount and a malformed order that later
   // reverts opaquely at ABI-encode time, so surface a clear error here instead.
   if (totalBasisPoints > Number(ONE_HUNDRED_PERCENT_BP)) {
-    throw new Error(
+    throw new SeaportError(
+      "INVALID_FEE",
       `Total fee basisPoints (${totalBasisPoints}) cannot exceed ${ONE_HUNDRED_PERCENT_BP} (100%). ` +
         "Fees are deducted from the order's consideration items, so a higher total would produce negative item amounts.",
     )
@@ -289,7 +292,8 @@ const scaleTipAmount = (
 
   if (scaled * denominator !== amount * numerator) {
     const divisor = denominator / gcd(numerator, denominator)
-    throw new Error(
+    throw new SeaportError(
+      "INEXACT_TIP",
       `Tip amount ${amount} cannot be scaled to this fill (${numerator}/${denominator} of the order): Seaport scales tips by the fill fraction and reverts with InexactFraction when it does not divide evenly. Use a tip amount that is a multiple of ${divisor}.`,
     )
   }
@@ -310,7 +314,10 @@ export const mapOrderAmountsFromUnitsToFill = (
   const unitsToFillBn = unitsToFill
 
   if (unitsToFillBn <= 0n) {
-    throw new Error("Units to fill must be greater than 0")
+    throw new SeaportError(
+      "INVALID_UNITS",
+      "Units to fill must be greater than 0",
+    )
   }
 
   const maxUnits = getMaximumSizeForOrder(order)
@@ -353,7 +360,10 @@ export function mapTipAmountsFromUnitsToFill(
   const unitsToFillBn = unitsToFill
 
   if (unitsToFillBn <= 0n) {
-    throw new Error("Units to fill must be greater than 0")
+    throw new SeaportError(
+      "INVALID_UNITS",
+      "Units to fill must be greater than 0",
+    )
   }
 
   return tips.map(tip => ({

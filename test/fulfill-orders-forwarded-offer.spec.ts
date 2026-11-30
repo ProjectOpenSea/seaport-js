@@ -66,7 +66,7 @@ describeWithFixture(
         seaport.fulfillOrders({
           fulfillOrderDetails: [{ order: firstBid }, { order: secondBid }],
           account: fulfiller,
-          recipientAddress: recipient,
+          recipient: recipient,
         }),
       ).to.be.rejectedWith("The fulfiller does not have the balances needed")
     })
@@ -96,7 +96,7 @@ describeWithFixture(
       const { actions } = await seaport.fulfillOrder({
         order: firstBid,
         account: fulfiller,
-        recipientAddress: recipient,
+        recipient: recipient,
       })
 
       expect(actions.length).to.be.greaterThan(0)

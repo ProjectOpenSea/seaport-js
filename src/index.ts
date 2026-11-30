@@ -1,9 +1,6 @@
 export * from "./constants"
-export {
-  type FulfillOptions,
-  type FulfillOrderDetails,
-  Seaport,
-} from "./seaport"
+export { SeaportError, type SeaportErrorCode } from "./errors"
+export { Seaport } from "./seaport"
 export * from "./types"
 export { getApprovalDedupKey } from "./utils/approval"
 export { generateCriteriaResolvers } from "./utils/criteria"
@@ -20,7 +17,12 @@ export {
   isErc1155Item,
   isNativeCurrencyItem,
 } from "./utils/item"
-export { orderFromJson, orderToJson } from "./utils/json"
+export {
+  orderComponentsFromJson,
+  orderComponentsToJson,
+  orderFromJson,
+  orderToJson,
+} from "./utils/json"
 export { MerkleTree } from "./utils/merkletree"
 export {
   generateRandomSalt,

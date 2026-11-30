@@ -13,6 +13,7 @@ import {
   slice,
   stringToHex,
 } from "viem"
+import { SeaportError } from "../errors"
 import type {
   AccountOption,
   BuiltTransaction,
@@ -20,6 +21,7 @@ import type {
   CreateOrderAction,
   ExchangeAction,
   OrderUseCase,
+  ReceiptOptions,
   SeaportConfig,
   TransactionMethods,
   TransactionOverrides,
@@ -53,14 +55,20 @@ export const executeApprovals = async <
 >(
   actions: OrderUseCase<T>["actions"],
   publicClient: SeaportConfig["publicClient"],
+  { confirmations, timeout }: ReceiptOptions = {},
 ) => {
   for (let i = 0; i < actions.length - 1; i++) {
     const action = actions[i]
     if (action.type === "approval") {
       const hash = await action.transactionMethods.transact()
-      const receipt = await publicClient.waitForTransactionReceipt({ hash })
+      const receipt = await publicClient.waitForTransactionReceipt({
+        hash,
+        confirmations,
+        timeout,
+      })
       if (receipt.status !== "success") {
-        throw new Error(
+        throw new SeaportError(
+          "APPROVAL_REVERTED",
           `The approval of ${action.operator} for ${action.token} reverted in transaction ${hash}.`,
         )
       }
@@ -73,8 +81,9 @@ export const executeAllActions = async <
 >(
   actions: OrderUseCase<T>["actions"],
   publicClient: SeaportConfig["publicClient"],
+  options?: ReceiptOptions,
 ) => {
-  await executeApprovals(actions, publicClient)
+  await executeApprovals(actions, publicClient, options)
 
   const finalAction = actions[actions.length - 1] as T
 
@@ -151,9 +160,10 @@ export const getTransactionMethods = <
     ...overrides,
   })
 
-  const buildTransaction = async (
+  // Synchronous: encoding the call and the domain tag needs no I/O.
+  const buildTransaction = (
     overrides?: TransactionOverrides,
-  ): Promise<BuiltTransaction> => {
+  ): BuiltTransaction => {
     const encoded = encodeFunctionData({
       abi,
       functionName,
@@ -185,7 +195,7 @@ export const getTransactionMethods = <
     buildTransaction,
     simulate: async overrides => {
       const merged = merge(overrides)
-      const { to, data, value } = await buildTransaction(merged)
+      const { to, data, value } = buildTransaction(merged)
       try {
         const { data: result } = await publicClient.call({
           account: sender,
@@ -205,7 +215,7 @@ export const getTransactionMethods = <
     },
     estimateGas: async overrides => {
       const merged = merge(overrides)
-      const { to, data, value } = await buildTransaction(merged)
+      const { to, data, value } = buildTransaction(merged)
       try {
         return await publicClient.estimateGas({
           account: sender,
@@ -220,17 +230,19 @@ export const getTransactionMethods = <
     },
     transact: async overrides => {
       if (!walletClient) {
-        throw new Error(
+        throw new SeaportError(
+          "MISSING_WALLET_CLIENT",
           "Sending a transaction needs a walletClient. Pass one to the Seaport constructor.",
         )
       }
       if (!sender) {
-        throw new Error(
+        throw new SeaportError(
+          "MISSING_ACCOUNT",
           "No account to send from. Pass `account`, or create the walletClient with an account.",
         )
       }
       const merged = merge(overrides)
-      const { to, data, value } = await buildTransaction(merged)
+      const { to, data, value } = buildTransaction(merged)
       try {
         // Estimate first, as ethers did. A JSON-RPC account sends
         // eth_sendTransaction as is, and a node that fills in the gas itself

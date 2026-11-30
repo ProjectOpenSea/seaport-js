@@ -1,5 +1,5 @@
 import { getBulkOrderTypes } from "../../constants"
-import type { OrderComponents } from "../../types"
+import type { TypedOrderComponents } from "../hash"
 import { getDefaultValue } from "./defaults"
 import { Eip712MerkleTree } from "./Eip712MerkleTree"
 import { fillArray } from "./utils"
@@ -9,7 +9,7 @@ export function getBulkOrderTreeHeight(length: number): number {
 }
 
 export function getBulkOrderTree(
-  orderComponents: readonly OrderComponents[],
+  orderComponents: readonly TypedOrderComponents[],
   startIndex = 0,
   height = getBulkOrderTreeHeight(orderComponents.length + startIndex),
 ) {
@@ -19,7 +19,7 @@ export function getBulkOrderTree(
   if (startIndex > 0) {
     elements = [
       ...fillArray(
-        [] as OrderComponents[],
+        [] as TypedOrderComponents[],
         startIndex,
         getDefaultValue(types, "OrderComponents"),
       ),
@@ -27,7 +27,7 @@ export function getBulkOrderTree(
     ]
   }
 
-  return new Eip712MerkleTree<OrderComponents>(
+  return new Eip712MerkleTree<TypedOrderComponents>(
     types,
     "BulkOrder",
     "OrderComponents",

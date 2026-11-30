@@ -1,6 +1,7 @@
 import { expect } from "chai"
 import {
   type Address,
+  HttpRequestError,
   keccak256,
   type PublicClient,
   slice,
@@ -126,6 +127,35 @@ describeWithFixture(
       expect(await seaport.getDomains(exampleTag)).to.deep.eq(
         expectedExampleDomainArray,
       )
+    })
+
+    it("Should rethrow a network failure from getDomains instead of reading each index", async () => {
+      const { publicClient, walletClient, seaportContract, domainRegistry } =
+        fixture
+
+      const reads: string[] = []
+      const offlineClient = {
+        ...publicClient,
+        readContract: (args: { functionName: string }) => {
+          reads.push(args.functionName)
+          throw new HttpRequestError({
+            url: "http://rpc.invalid",
+            status: 503,
+          })
+        },
+      } as PublicClient
+
+      const seaport = new Seaport({
+        publicClient: offlineClient,
+        walletClient,
+        seaportAddress: seaportContract.address,
+        domainRegistryAddress: domainRegistry.address,
+      })
+
+      await expect(seaport.getDomains(exampleTag)).to.be.rejectedWith(
+        HttpRequestError,
+      )
+      expect(reads).to.deep.eq(["getDomains"])
     })
 
     it("Should explain the out-of-range index when the tag has no domains", async () => {

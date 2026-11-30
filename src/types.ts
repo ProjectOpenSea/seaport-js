@@ -1,7 +1,6 @@
 import type {
   Account,
   Address,
-  Chain,
   Hash,
   Hex,
   PublicClient,
@@ -9,17 +8,23 @@ import type {
   Transport,
   WalletClient,
 } from "viem"
-import type { ItemType, OrderType } from "./constants"
+import type { ItemType, OrderType, Side } from "./constants"
 
 export type SeaportConfig = {
-  /** Reads chain state, simulates and estimates. Required. */
-  publicClient: PublicClient<Transport, Chain | undefined>
+  /**
+   * Reads chain state, simulates and estimates. Required.
+   *
+   * The chain is left open (`any`) on purpose: viem's client types are
+   * invariant in the chain, so a client for a chain with its own formatters
+   * (Base, Optimism, zkSync) would not fit `Chain | undefined`.
+   */
+  publicClient: PublicClient<Transport, any>
 
   /**
    * Signs orders and sends transactions. Optional: without one, orders can
    * still be built, hashed and checked, but not signed or sent.
    */
-  walletClient?: WalletClient<Transport, Chain | undefined, Account | undefined>
+  walletClient?: WalletClient<Transport, any, Account | undefined>
 
   /**
    * Seconds added to the latest block time when working out the amount of an
@@ -130,13 +135,49 @@ export type OrderComponentsJson = Omit<
   startTime: string
   endTime: string
   salt: string
-  totalOriginalConsiderationItems: number | string
+  totalOriginalConsiderationItems: string
   counter: string
 }
 
 /** An order with its numbers as strings, safe to `JSON.stringify` and post to an API. */
 export type OrderWithCounterJson = {
   parameters: OrderComponentsJson
+  signature: Hex
+}
+
+/** A number as JSON can carry it: a JSON number, or a decimal or 0x-prefixed hex string. */
+export type JsonNumberInput = number | string
+
+/** What `orderFromJson` reads: like the JSON form, but any number may be a JSON number or a string. */
+export type OfferItemJsonInput = {
+  itemType: ItemType | JsonNumberInput
+  token: Address
+  identifierOrCriteria: JsonNumberInput
+  startAmount: JsonNumberInput
+  endAmount: JsonNumberInput
+}
+
+export type ConsiderationItemJsonInput = OfferItemJsonInput & {
+  recipient: Address
+}
+
+export type OrderComponentsJsonInput = {
+  offerer: Address
+  zone: Address
+  offer: OfferItemJsonInput[]
+  consideration: ConsiderationItemJsonInput[]
+  orderType: OrderType | JsonNumberInput
+  startTime: JsonNumberInput
+  endTime: JsonNumberInput
+  zoneHash: Hex
+  salt: JsonNumberInput
+  conduitKey: Hex
+  totalOriginalConsiderationItems: JsonNumberInput
+  counter: JsonNumberInput
+}
+
+export type OrderWithCounterJsonInput = {
+  parameters: OrderComponentsJsonInput
   signature: Hex
 }
 
@@ -262,9 +303,7 @@ export type BuiltTransaction = {
 
 export type TransactionMethods<TResult = unknown> = {
   /** The transaction as it would be sent, calldata and value included. */
-  buildTransaction: (
-    overrides?: TransactionOverrides,
-  ) => Promise<BuiltTransaction>
+  buildTransaction: (overrides?: TransactionOverrides) => BuiltTransaction
   /** Runs the call with `eth_call` and returns the decoded result. */
   simulate: (overrides?: TransactionOverrides) => Promise<TResult>
   estimateGas: (overrides?: TransactionOverrides) => Promise<bigint>
@@ -273,6 +312,14 @@ export type TransactionMethods<TResult = unknown> = {
    * `publicClient.waitForTransactionReceipt({ hash })`.
    */
   transact: (overrides?: TransactionOverrides) => Promise<Hash>
+}
+
+/** How long to wait on each approval's receipt in `executeAllActions` and `executeApprovals`. */
+export type ReceiptOptions = {
+  /** Blocks to wait after inclusion. Defaults to 1. */
+  confirmations?: number
+  /** Milliseconds to wait per receipt before giving up. Defaults to viem's. */
+  timeout?: number
 }
 
 export type ApprovalAction = {
@@ -342,7 +389,9 @@ export type OrderUseCase<
    * Sends each approval and waits for its receipt, then performs the final
    * action. An exchange resolves to its transaction hash.
    */
-  executeAllActions: () => Promise<
+  executeAllActions: (
+    options?: ReceiptOptions,
+  ) => Promise<
     T extends CreateOrderAction
       ? OrderWithCounter
       : T extends CreateBulkOrdersAction
@@ -354,7 +403,7 @@ export type OrderUseCase<
    * with a create action's `orderComponents` to build an order the offerer
    * approves onchain rather than by signature.
    */
-  executeApprovals: () => Promise<void>
+  executeApprovals: (options?: ReceiptOptions) => Promise<void>
 }
 
 export type FulfillmentComponent = {
@@ -369,10 +418,29 @@ export type Fulfillment = {
 
 export type CriteriaResolver = {
   orderIndex: bigint
-  side: number
+  side: Side
   index: bigint
   identifier: bigint
   criteriaProof: Hex[]
 }
 
 export type MatchOrdersFulfillment = Fulfillment
+
+export type FulfillOrderDetails = {
+  order: OrderWithCounter
+  /** Units to fill, out of `getMaximumSizeForOrder(order)`. Leave out to fill what is left. */
+  unitsToFill?: bigint
+  offerCriteria?: InputCriteria[]
+  considerationCriteria?: InputCriteria[]
+  tips?: TipInputItem[]
+  extraData?: Hex
+}
+
+export type FulfillOptions = TransactionOptions & {
+  /** The conduit to source the fulfiller's approvals from. Defaults to `defaultConduitKey`. */
+  conduitKey?: Hex
+  /** Where the offer goes. Defaults to the fulfiller. */
+  recipient?: Address
+  /** Approve only what the fulfillment needs instead of an unlimited approval. */
+  exactApproval?: boolean
+}

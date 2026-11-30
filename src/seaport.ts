@@ -4,14 +4,18 @@ import {
   ContractFunctionRevertedError,
   getTypesForEIP712Domain,
   type Hex,
+  HttpRequestError,
   hashTypedData,
   isAddressEqual,
+  LimitExceededRpcError,
   parseSignature,
   recoverAddress,
   serializeCompactSignature,
   serializeTypedData,
   signatureToCompactSignature,
   size,
+  TimeoutError,
+  WebSocketRequestError,
   zeroAddress,
   zeroHash,
 } from "viem"
@@ -24,11 +28,11 @@ import {
   KNOWN_CONDUIT_KEYS_TO_CONDUIT,
   MAX_INT,
   NO_CONDUIT,
-  OPENSEA_CONDUIT_KEY,
   OrderType,
   SEAPORT_CONTRACT_NAME,
   SEAPORT_CONTRACT_VERSION_V1_6,
 } from "./constants"
+import { SeaportError } from "./errors"
 import type {
   AccountOption,
   AdvancedOrder,
@@ -39,7 +43,8 @@ import type {
   CreateOrderOptions,
   CriteriaResolver,
   ExchangeAction,
-  InputCriteria,
+  FulfillOptions,
+  FulfillOrderDetails,
   MatchOrdersFulfillment,
   OfferItem,
   Order,
@@ -48,7 +53,6 @@ import type {
   OrderUseCase,
   OrderWithCounter,
   SeaportConfig,
-  TipInputItem,
   TransactionMethods,
   TransactionOptions,
   TransactionOverrides,
@@ -104,27 +108,50 @@ const SIGNATURE_REJECTIONS = new Set([
   "BadSignatureV",
 ])
 
+/** How many domains getDomains reads at once when it falls back to one index at a time. */
+const DOMAIN_READ_BATCH = 50
+
+/**
+ * Whether a call failed in transport (HTTP, timeout, rate limit) rather than in
+ * execution. An execution failure includes a revert and running out of gas,
+ * which is how a registry read too large for memory fails.
+ */
+const isTransportFailure = (error: unknown) =>
+  error instanceof BaseError &&
+  Boolean(
+    error.walk(
+      e =>
+        e instanceof HttpRequestError ||
+        e instanceof TimeoutError ||
+        e instanceof LimitExceededRpcError ||
+        e instanceof WebSocketRequestError,
+    ),
+  )
+
+/** Seaport verifies bulk order trees up to height 24. */
+const MAX_BULK_ORDERS = 2 ** 24
+
+/**
+ * A bulk signature covers a tree of up to 2^24 orders. An empty batch would
+ * ask the wallet to sign a tree of zero-filled placeholder orders.
+ */
+const assertBulkOrderCount = (count: number) => {
+  if (count === 0) {
+    throw new SeaportError(
+      "INVALID_BULK_ORDER",
+      "A bulk order needs at least one order.",
+    )
+  }
+  if (count > MAX_BULK_ORDERS) {
+    throw new SeaportError(
+      "INVALID_BULK_ORDER",
+      `A bulk order holds at most ${MAX_BULK_ORDERS} orders, the size of Seaport's largest bulk order tree (height 24).`,
+    )
+  }
+}
+
 const accountAddress = (account: AccountOption): Address =>
   typeof account === "string" ? account : account.address
-
-export type FulfillOrderDetails = {
-  order: OrderWithCounter
-  /** Units to fill, out of `getMaximumSizeForOrder(order)`. Leave out to fill what is left. */
-  unitsToFill?: bigint
-  offerCriteria?: InputCriteria[]
-  considerationCriteria?: InputCriteria[]
-  tips?: TipInputItem[]
-  extraData?: Hex
-}
-
-export type FulfillOptions = TransactionOptions & {
-  /** The conduit to source the fulfiller's approvals from. Defaults to `defaultConduitKey`. */
-  conduitKey?: Hex
-  /** Where the offer goes. Defaults to the fulfiller. */
-  recipientAddress?: Address
-  /** Approve only what the fulfillment needs instead of an unlimited approval. */
-  exactApproval?: boolean
-}
 
 export class Seaport {
   readonly publicClient: SeaportConfig["publicClient"]
@@ -136,8 +163,6 @@ export class Seaport {
 
   /** The domain registry this instance talks to. */
   readonly domainRegistryAddress: Address
-
-  readonly OPENSEA_CONDUIT_KEY = OPENSEA_CONDUIT_KEY
 
   private readonly config: {
     ascendingAmountFulfillmentBuffer: number
@@ -175,7 +200,10 @@ export class Seaport {
     defaultConduitKey = NO_CONDUIT,
   }: SeaportConfig) {
     if (!publicClient) {
-      throw new Error("Seaport needs a publicClient to read from the chain.")
+      throw new SeaportError(
+        "MISSING_PUBLIC_CLIENT",
+        "Seaport needs a publicClient to read from the chain.",
+      )
     }
 
     this.publicClient = publicClient
@@ -211,7 +239,8 @@ export class Seaport {
   private _getAccount(account?: AccountOption): AccountOption {
     const resolved = this._resolveAccount(account)
     if (!resolved) {
-      throw new Error(
+      throw new SeaportError(
+        "MISSING_ACCOUNT",
         "No account to act as. Pass `account`, or create the walletClient with an account.",
       )
     }
@@ -239,7 +268,8 @@ export class Seaport {
 
   private _requireWalletClient() {
     if (!this.walletClient) {
-      throw new Error(
+      throw new SeaportError(
+        "MISSING_WALLET_CLIENT",
         "Signing needs a walletClient. Pass one to the Seaport constructor.",
       )
     }
@@ -309,12 +339,14 @@ export class Seaport {
 
     return {
       actions,
-      executeAllActions: () =>
+      executeAllActions: options =>
         executeAllActions(
           actions,
           this.publicClient,
+          options,
         ) as Promise<OrderWithCounter>,
-      executeApprovals: () => executeApprovals(actions, this.publicClient),
+      executeApprovals: options =>
+        executeApprovals(actions, this.publicClient, options),
     }
   }
 
@@ -332,11 +364,18 @@ export class Seaport {
     createOrderInput: CreateOrderInput[],
     { account, offerer, exactApproval = false }: CreateOrderOptions = {},
   ): Promise<OrderUseCase<CreateBulkOrdersAction>> {
+    assertBulkOrderCount(createOrderInput.length)
+
     const signer = this._getAccount(account)
     // Same as createOrder: the offerer differs from the signer when a contract
     // wallet's owner signs on its behalf.
     const offererAddress = offerer ?? accountAddress(signer)
-    const offererCounter = await this.getCounter(offererAddress)
+    // Only read the counter when an input leaves it out.
+    const offererCounter = createOrderInput.every(
+      ({ counter }) => counter !== undefined,
+    )
+      ? undefined
+      : await this.getCounter(offererAddress)
 
     const allOrderComponents: OrderComponents[] = []
 
@@ -353,16 +392,25 @@ export class Seaport {
       }
     >()
 
-    for (const input of createOrderInput) {
-      const orderInput = { ...input, counter: input.counter ?? offererCounter }
-      const { orderComponents, operator, balancesAndApprovals } =
-        await this._formatOrder(
+    // Built concurrently; the batch's approval actions are computed below from
+    // the summed offers, so the per-order ones are not built at all.
+    const formattedOrders = await Promise.all(
+      createOrderInput.map(input =>
+        this._formatOrder(
           signer,
           offererAddress,
           exactApproval,
-          orderInput,
-        )
+          { ...input, counter: input.counter ?? offererCounter },
+          { buildApprovalActions: false },
+        ),
+      ),
+    )
 
+    for (const {
+      orderComponents,
+      operator,
+      balancesAndApprovals,
+    } of formattedOrders) {
       // Frozen because these same objects are both exposed on the action and
       // signed below; see freezeOrderComponents.
       allOrderComponents.push(freezeOrderComponents(orderComponents))
@@ -438,11 +486,12 @@ export class Seaport {
 
     return {
       actions,
-      executeAllActions: () =>
-        executeAllActions(actions, this.publicClient) as Promise<
+      executeAllActions: options =>
+        executeAllActions(actions, this.publicClient, options) as Promise<
           OrderWithCounter[]
         >,
-      executeApprovals: () => executeApprovals(actions, this.publicClient),
+      executeApprovals: options =>
+        executeApprovals(actions, this.publicClient, options),
     }
   }
 
@@ -468,6 +517,7 @@ export class Seaport {
       domain,
       salt,
     }: CreateOrderInput,
+    { buildApprovalActions = true }: { buildApprovalActions?: boolean } = {},
   ) {
     const offerItems = offer.map(mapInputItemToOfferItem)
     const considerationItems = [
@@ -484,7 +534,8 @@ export class Seaport {
         consideration: considerationItems,
       })
     ) {
-      throw new Error(
+      throw new SeaportError(
+        "MIXED_CURRENCIES",
         "All currency tokens in the order must be the same token when applying fees",
       )
     }
@@ -572,21 +623,24 @@ export class Seaport {
           ({ itemType }) => itemType === ItemType.ERC721_WITH_CRITERIA,
         )
       ) {
-        throw new Error(
+        throw new SeaportError(
+          "EXACT_APPROVAL_UNAVAILABLE",
           "Exact approval is not available for a criteria-based ERC721 order because it does not identify a single token. Approve the collection first or create the order without exactApproval.",
         )
       }
 
       this._assertSignerCanApprove(signer, offerer, insufficientApprovals)
 
-      approvalActions.push(
-        ...getApprovalActions(
-          insufficientApprovals,
-          exactApproval,
-          this.clients,
-          signer,
-        ),
-      )
+      if (buildApprovalActions) {
+        approvalActions.push(
+          ...getApprovalActions(
+            insufficientApprovals,
+            exactApproval,
+            this.clients,
+            signer,
+          ),
+        )
+      }
     }
 
     return { orderComponents, approvalActions, operator, balancesAndApprovals }
@@ -613,7 +667,8 @@ export class Seaport {
     }
 
     const { token, operator } = insufficientApprovals[0]
-    throw new Error(
+    throw new SeaportError(
+      "SIGNER_CANNOT_APPROVE",
       `The offerer ${offerer} has not approved ${operator} to transfer ${token}. Approvals are sent by the signer ${signerAddress}, which cannot approve for the offerer, so approve from the offerer and then create the order.`,
     )
   }
@@ -632,7 +687,8 @@ export class Seaport {
     const conduit = this.config.conduitKeyToConduit[conduitKey.toLowerCase()]
 
     if (!conduit) {
-      throw new Error(
+      throw new SeaportError(
+        "UNKNOWN_CONDUIT",
         `Unknown conduit key ${conduitKey}. Add it with its conduit address to the conduitKeyToConduit setting.`,
       )
     }
@@ -769,6 +825,7 @@ export class Seaport {
     orderComponents: readonly OrderComponents[],
     { account }: { account?: AccountOption } = {},
   ): Promise<OrderWithCounter[]> {
+    assertBulkOrderCount(orderComponents.length)
     const walletClient = this._requireWalletClient()
     const { tree, typedData } =
       await this._getBulkOrderTypedData(orderComponents)
@@ -788,7 +845,8 @@ export class Seaport {
     // be returned but could never be fulfilled.
     const signatureLength = size(signature)
     if (signatureLength !== 64 && signatureLength !== 65) {
-      throw new Error(
+      throw new SeaportError(
+        "INVALID_BULK_SIGNATURE",
         `Seaport only reads a 64 or 65 byte signature as a bulk order signature, but the signer returned ${signatureLength} bytes, as a contract wallet with more than one owner does. Sign these orders one at a time with signOrder or createOrder instead.`,
       )
     }
@@ -996,8 +1054,9 @@ export class Seaport {
   /**
    * Calculates the order hash of order components locally, without an RPC call.
    */
-  public getOrderHash = (orderComponents: OrderComponents): Hex =>
-    getOrderHash(orderComponents)
+  public getOrderHash(orderComponents: OrderComponents): Hex {
+    return getOrderHash(orderComponents)
+  }
 
   /**
    * Fulfills an order through either the basic method or the standard method
@@ -1012,7 +1071,7 @@ export class Seaport {
    * @param input.extraData extra data supplied to the order
    * @param input.account the account to fulfill from. Defaults to the wallet client's account.
    * @param input.conduitKey the conduitKey to source approvals from
-   * @param input.recipientAddress optional recipient to forward the offer to as opposed to the fulfiller.
+   * @param input.recipient optional recipient to forward the offer to as opposed to the fulfiller.
    *                               Defaults to the zero address which means the offer goes to the fulfiller
    * @param input.domain optional domain to be hashed and appended to calldata
    * @param input.exactApproval optional boolean to indicate whether the approval should be exact or not
@@ -1028,7 +1087,7 @@ export class Seaport {
     extraData = "0x",
     account,
     conduitKey = this.defaultConduitKey,
-    recipientAddress = zeroAddress,
+    recipient: recipientAddress = zeroAddress,
     domain,
     exactApproval = false,
     overrides,
@@ -1036,7 +1095,7 @@ export class Seaport {
     OrderUseCase<ExchangeAction<boolean>>
   > {
     if (!order.signature) {
-      throw new Error("Order is missing signature")
+      throw new SeaportError("MISSING_SIGNATURE", "Order is missing signature")
     }
 
     assertUnitsToFillIsPositive(unitsToFill)
@@ -1178,7 +1237,7 @@ export class Seaport {
    * @param input.fulfillOrderDetails list of helper order details
    * @param input.account the account to fulfill from. Defaults to the wallet client's account.
    * @param input.conduitKey the key from which to source approvals from
-   * @param input.recipientAddress optional recipient to forward the offer to as opposed to the fulfiller.
+   * @param input.recipient optional recipient to forward the offer to as opposed to the fulfiller.
    *                               Defaults to the zero address which means the offer goes to the fulfiller
    * @param input.domain optional domain to be hashed and appended to calldata
    * @param input.exactApproval optional boolean to indicate whether the approval should be exact or not
@@ -1189,7 +1248,7 @@ export class Seaport {
     fulfillOrderDetails,
     account,
     conduitKey = this.defaultConduitKey,
-    recipientAddress = zeroAddress,
+    recipient: recipientAddress = zeroAddress,
     domain,
     exactApproval = false,
     overrides,
@@ -1203,7 +1262,10 @@ export class Seaport {
     if (
       fulfillOrderDetails.some(orderDetails => !orderDetails.order.signature)
     ) {
-      throw new Error("All orders must include signatures")
+      throw new SeaportError(
+        "MISSING_SIGNATURE",
+        "All orders must include signatures",
+      )
     }
 
     for (const { unitsToFill } of fulfillOrderDetails) {
@@ -1447,7 +1509,7 @@ export class Seaport {
    * @param index The index.
    * @returns The domain at the index for the given tag.
    */
-  public async getDomain(tag: Hex, index: number): Promise<string> {
+  public async getDomain(tag: Hex, index: number | bigint): Promise<string> {
     try {
       return await this.publicClient.readContract({
         address: this.domainRegistryAddress,
@@ -1467,7 +1529,8 @@ export class Seaport {
       )
 
       if (totalDomains === 0n) {
-        throw new Error(
+        throw new SeaportError(
+          "DOMAIN_INDEX_OUT_OF_RANGE",
           `No domains are registered under tag ${tag}, so index ${index} is out of range.`,
         )
       }
@@ -1491,21 +1554,28 @@ export class Seaport {
           args: [tag],
         })),
       ]
-    } catch {
-      // If there are too many domains set under the tag, it will revert when trying to return in memory.
-      // This fallback will manually query each index to get the full list of domains.
-      const totalDomains = await this.getNumberOfDomains(tag)
+    } catch (error) {
+      // A tag with too many domains fails when the registry tries to return
+      // them all in memory, so read them one index at a time. A network or
+      // rate-limit failure is not that, and is rethrown rather than answered
+      // with a burst of more calls.
+      if (isTransportFailure(error)) {
+        throw error
+      }
 
-      return Promise.all(
-        [...Array(Number(totalDomains)).keys()].map(i =>
-          this.publicClient.readContract({
-            address: this.domainRegistryAddress,
-            abi: domainRegistryAbi,
-            functionName: "getDomain",
-            args: [tag, BigInt(i)],
-          }),
-        ),
-      )
+      const totalDomains = Number(await this.getNumberOfDomains(tag))
+      const domains: string[] = []
+      for (let start = 0; start < totalDomains; start += DOMAIN_READ_BATCH) {
+        domains.push(
+          ...(await Promise.all(
+            Array.from(
+              { length: Math.min(DOMAIN_READ_BATCH, totalDomains - start) },
+              (_, offset) => this.getDomain(tag, start + offset),
+            ),
+          )),
+        )
+      }
+      return domains
     }
   }
 
@@ -1528,7 +1598,8 @@ export class Seaport {
     )
 
     if (hasNativeToken && overrides?.value == null) {
-      throw new Error(
+      throw new SeaportError(
+        "MISSING_NATIVE_VALUE",
         "Orders contain native ETH items but no `value` was provided in overrides. " +
           "Pass the required ETH amount via `overrides: { value }` to avoid a revert.",
       )
