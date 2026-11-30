@@ -62,7 +62,10 @@ export const getTestEthers = (): TestEthers => {
     )
   }
 
-  const provider = new JsonRpcProvider(url, 1, {
+  // The network is detected once, so a node supplied through
+  // SEAPORT_JS_RPC_URL signs with its own chain id. The node npm test starts
+  // reports 1.
+  const provider = new JsonRpcProvider(url, undefined, {
     staticNetwork: true,
     // Tests revert the chain between cases, so a cached block or balance from
     // the previous case would be wrong.

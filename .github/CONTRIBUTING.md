@@ -12,7 +12,7 @@ Then, run `npm install`. The tests also need [Foundry](https://getfoundry.sh) (`
 npm run test
 ```
 
-This compiles the contracts with `forge build`, generates test bindings into `test/typechain-types`, starts a local `anvil` node, and runs the suite with mocha. To use a node you started yourself, set `SEAPORT_JS_RPC_URL`.
+This compiles the contracts with `forge build`, generates test bindings into `test/typechain-types`, starts a local `anvil` node, and runs the suite with mocha. To use a node you started yourself, set `SEAPORT_JS_RPC_URL`. Start it with `anvil --chain-id 1 --accounts 20 --disable-code-size-limit` to match the node the suite starts.
 
 ## Contract ABIs
 
