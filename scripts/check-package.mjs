@@ -39,7 +39,12 @@ for (const [specifier, names] of Object.entries(expected)) {
 
 // seaport-core is a dev dependency, so it resolves here even if the build
 // stopped bundling it. Check the built files themselves instead.
-for (const file of readdirSync("lib")) {
+for (const entry of readdirSync("lib", {
+  withFileTypes: true,
+  recursive: true,
+})) {
+  if (!entry.isFile()) continue
+  const file = `${entry.parentPath}/${entry.name}`.replace(/^lib\//, "")
   const imports =
     /(?:from\s*|import\s*\(\s*|require\s*\(\s*)["']seaport-core/
   if (imports.test(readFileSync(`lib/${file}`, "utf8"))) {

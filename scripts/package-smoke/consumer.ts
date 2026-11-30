@@ -10,7 +10,13 @@ import {
   SeaportError,
 } from "@opensea/seaport-js"
 import type { seaportAbi } from "@opensea/seaport-js/abi"
-import { createPublicClient, http } from "viem"
+import {
+  createPublicClient,
+  createWalletClient,
+  http,
+  publicActions,
+} from "viem"
+import { privateKeyToAccount } from "viem/accounts"
 import { base } from "viem/chains"
 
 type IsAny<T> = 0 extends 1 & T ? true : false
@@ -22,6 +28,17 @@ const seaportIsTyped: IsAny<Seaport> = false
 
 const seaport = new Seaport({
   publicClient: createPublicClient({ chain: base, transport: http() }),
+})
+
+// A wallet client extended with public actions, in both roles.
+const combined = createWalletClient({
+  chain: base,
+  transport: http(),
+  account: privateKeyToAccount(`0x${"11".repeat(32)}`),
+}).extend(publicActions)
+const seaportOnCombinedClient = new Seaport({
+  publicClient: combined,
+  walletClient: combined,
 })
 
 const input: CreateOrderInput = {
@@ -46,6 +63,7 @@ export const used = [
   seaportAbiIsTyped,
   seaportIsTyped,
   seaport.seaportAddress,
+  seaportOnCombinedClient,
   input,
   toJson,
   fulfillBasicOrder,
