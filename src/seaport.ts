@@ -301,6 +301,10 @@ export class Seaport {
       // signed below; see freezeOrderComponents.
       allOrderComponents.push(freezeOrderComponents(orderComponents))
 
+      if (operator === undefined) {
+        continue
+      }
+
       const batch = offersByOperator.get(operator.toLowerCase()) ?? {
         operator,
         offer: [],
@@ -417,8 +421,6 @@ export class Seaport {
 
     const totalCurrencyAmount = totalItemsAmount(currencies)
 
-    const operator = this._getConduit(conduitKey)
-
     const orderType = this._getOrderTypeFromOrderOptions({
       allowPartialFills,
       restrictedByZone,
@@ -470,8 +472,13 @@ export class Seaport {
 
     let balancesAndApprovals: BalancesAndApprovals = []
     const approvalActions: ApprovalAction[] = []
+    // Only the balance and approval checks need the conduit's address. Seaport
+    // resolves the conduit from its key onchain, so with the checks off an
+    // order can use a conduit this instance has no mapping for.
+    let operator: string | undefined
 
     if (this.config.balanceAndApprovalChecksOnOrderCreation) {
+      operator = this._getConduit(conduitKey)
       balancesAndApprovals = await getBalancesAndApprovals({
         owner: offerer,
         items: offerItems,

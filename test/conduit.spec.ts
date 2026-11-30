@@ -215,6 +215,56 @@ describeWithFixture(
         ).to.be.rejectedWith(unknownKeyError())
       })
 
+      describe("with order creation checks off", () => {
+        const uncheckedUnconfigured = () =>
+          new Seaport(fixture.ethers.provider as never, {
+            overrides: {
+              contractAddress: fixture.seaportContract.target as string,
+            },
+            balanceAndApprovalChecksOnOrderCreation: false,
+          })
+
+        it("still creates an order that a configured instance can fill", async () => {
+          const { testErc721 } = fixture
+          const { actions } = await seaport.createOrder(
+            await listingWithConduit(conduitKey),
+            await offerer.getAddress(),
+          )
+          const approval = actions[0] as ApprovalAction
+          await (await approval.transactionMethods.transact()).wait()
+
+          const order = await (
+            await uncheckedUnconfigured().createOrder(
+              await listingWithConduit(conduitKey),
+              await offerer.getAddress(),
+            )
+          ).executeAllActions()
+          expect(order.parameters.conduitKey).to.eq(conduitKey)
+
+          const { executeAllActions } = await seaport.fulfillOrder({
+            order,
+            accountAddress: await fulfiller.getAddress(),
+          })
+          await executeAllActions()
+
+          expect(await testErc721.ownerOf(nftId)).to.eq(
+            await fulfiller.getAddress(),
+          )
+        })
+
+        it("still creates bulk orders", async () => {
+          const orders = await (
+            await uncheckedUnconfigured().createBulkOrders(
+              [await listingWithConduit(conduitKey)],
+              await offerer.getAddress(),
+            )
+          ).executeAllActions()
+
+          expect(orders).to.have.length(1)
+          expect(orders[0].parameters.conduitKey).to.eq(conduitKey)
+        })
+      })
+
       it("names the key when fulfilling a batch", async () => {
         const order = await createListing(conduitKey)
 
