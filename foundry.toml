@@ -1,5 +1,5 @@
 [profile.default]
-src = "src/contracts"
+src = "contracts"
 out = "out"
 cache_path = "cache/forge"
 libs = ["node_modules"]

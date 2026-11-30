@@ -1,6 +1,6 @@
 {
   "name": "@opensea/seaport-js",
-  "version": "4.7.1",
+  "version": "5.0.0",
   "description": "[Seaport](https://github.com/ProjectOpenSea/seaport) is a marketplace protocol for safely and efficiently buying and selling NFTs. This is a TypeScript library intended to make interfacing with the contract reasonable and easy.",
   "license": "MIT",
   "author": "OpenSea Developers",
@@ -19,7 +19,7 @@
     "src"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node scripts/postbuild.mjs",
+    "build": "node -e \"require('fs').rmSync('lib', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node scripts/postbuild.mjs",
     "check-types": "npm run generate:test-bindings && tsc --noEmit",
     "coverage": "c8 npm run test",
     "format": "biome format --write .",
