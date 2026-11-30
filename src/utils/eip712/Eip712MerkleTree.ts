@@ -1,48 +1,50 @@
-import {
-  AbiCoder,
-  concat,
-  keccak256,
-  TypedDataEncoder,
-  toUtf8Bytes,
-} from "ethers"
-import { MerkleTree } from "merkletreejs"
+import { AbiCoder, TypedDataEncoder } from "ethers"
+import { concat, type Hex, keccak256, toHex } from "viem"
 import type { EIP712TypeDefinitions } from "./defaults"
 import { DefaultGetter } from "./defaults"
-import { bufferToHex, chunk, fillArray, getRoot, hexToBuffer } from "./utils"
+import { chunk, fillArray } from "./utils"
 
 type BulkOrderElements<T> =
   | [T, T]
   | [BulkOrderElements<T>, BulkOrderElements<T>]
 
-// merkletreejs accepts hex strings for leaves, for the fill hash, and as the
-// return of the hash function, and bufferifies them itself. Handing it hex
-// keeps the bulk-order signing path clear of the Node-only `Buffer` global,
-// which browser bundlers do not define. The tree this builds is identical.
-const getTree = (leaves: string[], defaultLeafHash: string) =>
-  new MerkleTree(leaves, keccak256, {
-    complete: true,
-    sort: false,
-    hashLeaves: false,
-    fillDefaultHash: defaultLeafHash,
-  })
-
 const encodeProof = (
   key: number,
-  proof: string[],
-  signature = `0x${"ff".repeat(64)}`,
-) => {
-  return concat([
+  proof: Hex[],
+  signature: Hex = `0x${"ff".repeat(64)}`,
+): Hex =>
+  concat([
     signature,
-    `0x${key.toString(16).padStart(6, "0")}`,
-    AbiCoder.defaultAbiCoder().encode([`uint256[${proof.length}]`], [proof]),
+    toHex(key, { size: 3 }),
+    AbiCoder.defaultAbiCoder().encode(
+      [`uint256[${proof.length}]`],
+      [proof],
+    ) as Hex,
   ])
+
+/**
+ * The layers of a complete binary tree over `leaves`, bottom up. Bulk order
+ * leaves are padded to a power of two before this runs, and pairs are hashed in
+ * position order (not sorted), which is how Seaport rebuilds the root from a
+ * bulk order signature.
+ */
+const buildLayers = (leaves: Hex[]): Hex[][] => {
+  const layers = [leaves]
+  while (layers[layers.length - 1].length > 1) {
+    layers.push(
+      chunk(layers[layers.length - 1], 2).map(([left, right]) =>
+        keccak256(concat([left, right])),
+      ),
+    )
+  }
+  return layers
 }
 
 export class Eip712MerkleTree<BaseType extends Record<string, any> = any> {
-  tree: MerkleTree
-  private leafHasher: (value: any) => string
+  private readonly layers: Hex[][]
+  private leafHasher: (value: any) => Hex
   defaultNode: BaseType
-  defaultLeaf: string
+  defaultLeaf: Hex
   encoder: TypedDataEncoder
 
   get completedSize() {
@@ -61,21 +63,24 @@ export class Eip712MerkleTree<BaseType extends Record<string, any> = any> {
     return fillArray([...leaves], this.completedSize, this.defaultLeaf)
   }
 
-  get root() {
-    return this.tree.getHexRoot()
+  get root(): Hex {
+    return this.layers[this.layers.length - 1][0]
   }
 
   getProof(i: number) {
-    const leaves = this.getCompleteLeaves()
-    const leaf = leaves[i]
-    const proof = this.tree.getHexProof(leaf, i)
-    const root = this.tree.getHexRoot()
-    return { leaf, proof, root }
+    const leaf = this.layers[0][i]
+    const proof: Hex[] = []
+    let index = i
+    for (const layer of this.layers.slice(0, -1)) {
+      proof.push(layer[index ^ 1])
+      index >>= 1
+    }
+    return { leaf, proof, root: this.root }
   }
 
   getEncodedProofAndSignature(i: number, signature: string) {
     const { proof } = this.getProof(i)
-    return encodeProof(i, proof, signature)
+    return encodeProof(i, proof, signature as Hex)
   }
 
   getDataToSign(): BulkOrderElements<BaseType> {
@@ -84,28 +89,6 @@ export class Eip712MerkleTree<BaseType extends Record<string, any> = any> {
       layer = chunk(layer, 2)
     }
     return layer
-  }
-
-  add(element: BaseType) {
-    this.elements.push(element)
-  }
-
-  getBulkOrderHash() {
-    const structHash = this.encoder.hashStruct("BulkOrder", {
-      tree: this.getDataToSign(),
-    })
-    const leaves = this.getCompleteLeaves().map(hexToBuffer)
-    const rootHash = bufferToHex(getRoot(leaves, false))
-    const typeHash = keccak256(
-      toUtf8Bytes(this.encoder.types.BulkOrder[0].type),
-    )
-    const bulkOrderHash = keccak256(concat([typeHash, rootHash]))
-
-    if (bulkOrderHash !== structHash) {
-      throw new Error("expected derived bulk order hash to match")
-    }
-
-    return structHash
   }
 
   constructor(
@@ -117,9 +100,10 @@ export class Eip712MerkleTree<BaseType extends Record<string, any> = any> {
   ) {
     const encoder = TypedDataEncoder.from(types)
     this.encoder = encoder
-    this.leafHasher = (leaf: BaseType) => encoder.hashStruct(leafType, leaf)
+    this.leafHasher = (leaf: BaseType) =>
+      encoder.hashStruct(leafType, leaf) as Hex
     this.defaultNode = DefaultGetter.from(types, leafType)
     this.defaultLeaf = this.leafHasher(this.defaultNode)
-    this.tree = getTree(this.getCompleteLeaves(), this.defaultLeaf)
+    this.layers = buildLayers(this.getCompleteLeaves())
   }
 }
