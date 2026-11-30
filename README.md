@@ -60,15 +60,13 @@ To connect through a browser wallet or sign with your own key, see [Examples](#e
 
 `Seaport` takes an optional second argument with settings. Every setting has a default, so you only pass the ones you want to change. [`examples/configuration.ts`](examples/configuration.ts) shows each of them in use.
 
-| Setting | Default | Description |
-| --- | --- | --- |
-| `ascendingAmountFulfillmentBuffer` | `300` | Seconds added to the current block time when computing how much to pay for an item whose amount rises over time, so the fill still covers it if the transaction confirms later. |
-| `balanceAndApprovalChecksOnOrderCreation` | `true` | When `false`, `createOrder` and `createBulkOrders` skip the offerer's balance and approval checks and return no approval actions. |
-| `conduitKeyToConduit` | OpenSea conduit only | Extra mappings from conduit key to conduit address. Add one for each custom conduit you use, so approvals are checked against the right address. |
-| `overrides.contractAddress` | `0x0000000000000068F116a894984e2DB1123eB395` | The Seaport contract address. The default is Seaport 1.6, deployed at the same address on every supported chain. |
-| `overrides.seaportVersion` | `"1.6"` | The Seaport version in the EIP-712 domain used for signing. Set it to match `overrides.contractAddress`. |
-| `overrides.domainRegistryAddress` | `0x000000000DaD0DE04D2B2D4a5A74581EBA94124A` | The domain registry contract address. |
-| `overrides.defaultConduitKey` | Zero hash (no conduit) | The conduit key used when you don't pass `conduitKey` to `createOrder`, `createBulkOrders`, `fulfillOrder` or `fulfillOrders`. With no conduit, approvals go to the Seaport contract itself. |
+- `ascendingAmountFulfillmentBuffer` (default `300`) is the number of seconds added to the current block time when computing how much to pay for an item whose amount rises over time, so the fill still covers it if the transaction confirms later.
+- `balanceAndApprovalChecksOnOrderCreation` (default `true`) turns the offerer's balance and approval checks in `createOrder` and `createBulkOrders` on or off. When `false`, both skip the checks and return no approval actions.
+- `conduitKeyToConduit` (default: the OpenSea conduit only) adds mappings from conduit key to conduit address. Add one for each custom conduit you use, so approvals are checked against the right address.
+- `overrides.contractAddress` (default `0x0000000000000068F116a894984e2DB1123eB395`) is the Seaport contract address. The default is Seaport 1.6, deployed at the same address on every supported chain.
+- `overrides.seaportVersion` (default `"1.6"`) is the Seaport version in the EIP-712 domain used for signing. Set it to match `overrides.contractAddress`.
+- `overrides.domainRegistryAddress` (default `0x000000000DaD0DE04D2B2D4a5A74581EBA94124A`) is the domain registry contract address.
+- `overrides.defaultConduitKey` (default: the zero hash, meaning no conduit) is the conduit key used when you don't pass `conduitKey` to `createOrder`, `createBulkOrders`, `fulfillOrder` or `fulfillOrders`. With no conduit, approvals go to the Seaport contract itself.
 
 ### Use cases
 
@@ -81,7 +79,7 @@ Each example is a TypeScript file in [`examples/`](examples) that CI type-checks
 - [`rpc-provider.ts`](examples/rpc-provider.ts) connects through a JSON-RPC endpoint such as Alchemy.
 - [`browser-provider.ts`](examples/browser-provider.ts) connects through an injected browser wallet such as MetaMask.
 - [`custom-signer.ts`](examples/custom-signer.ts) signs with a private key you hold.
-- [`configuration.ts`](examples/configuration.ts) passes every setting from the table above.
+- [`configuration.ts`](examples/configuration.ts) passes every setting from the list above.
 - [`list-erc721.ts`](examples/list-erc721.ts) lists an ERC-721 for 10 ETH and fulfills the listing.
 - [`offer-erc721.ts`](examples/offer-erc721.ts) offers 10 WETH for one ERC-721 and fulfills the offer.
 - [`collection-offer.ts`](examples/collection-offer.ts) offers 10 WETH for any ERC-721 in a collection and fulfills it with a token the fulfiller picks.
