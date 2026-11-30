@@ -1,5 +1,5 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther } from "ethers"
 import { ItemType } from "../src/constants"
 import type { CreateOrderInput } from "../src/types"
@@ -8,8 +8,8 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user I want to wait on the transaction a fulfillment sends",
   fixture => {
-    let offerer: HardhatEthersSigner
-    let fulfiller: HardhatEthersSigner
+    let offerer: JsonRpcSigner
+    let fulfiller: JsonRpcSigner
 
     const price = parseEther("1")
 

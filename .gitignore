@@ -2,13 +2,13 @@ node_modules
 .env
 coverage
 coverage.json
-typechain-types
+/test/typechain-types
 lib
 yarn.lock
 
-#Hardhat files
+# Foundry output
 cache
-artifacts
+out
 
 .vscode
 .DS_Store

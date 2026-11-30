@@ -15,7 +15,7 @@ import type {
   BasicOrderParametersStruct,
   FulfillmentComponentStruct,
   OrderStruct,
-} from "../typechain-types/seaport-core/src/Seaport"
+} from "../typechain-types/Seaport"
 import type {
   AdvancedOrder,
   ConsiderationItem,

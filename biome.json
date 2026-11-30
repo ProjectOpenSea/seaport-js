@@ -9,10 +9,8 @@
       "!**/lib",
       "!**/cache",
       "!**/coverage",
-      "!**/artifacts",
       "!**/typechain-types",
-      "!**/src/typechain-types",
-      "!**/src/artifacts",
+      "!**/out",
       "!**/package-lock.json"
     ]
   },

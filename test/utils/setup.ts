@@ -1,7 +1,3 @@
-import type { HardhatEthers } from "@nomicfoundation/hardhat-ethers/types"
-import { use } from "chai"
-import chaiAsPromised from "chai-as-promised"
-import hre from "hardhat"
 import { Seaport } from "../../src/seaport"
 import type {
   DomainRegistry,
@@ -11,9 +7,8 @@ import type {
   TestERC721,
   TestERC1155,
   TestERC1271Wallet,
-} from "../../src/typechain-types/index"
-
-use(chaiAsPromised)
+} from "../typechain-types"
+import { getTestEthers, type TestEthers } from "./chain"
 
 type Fixture = {
   seaportContract: SeaportContract
@@ -25,32 +20,25 @@ type Fixture = {
   testErc1155: TestERC1155
   testERC1271Wallet: TestERC1271Wallet
   seaportWithSigner: Seaport
-  ethers: HardhatEthers
+  ethers: TestEthers
 }
 
 /**
  * Pulls the chain's clock forward to wall-clock time.
  *
- * The simulated chain only advances its timestamp when a block is mined, one
- * second per block, so chain time tracks *blocks mined*, not elapsed real time.
- * Wall clock keeps running regardless. Over a suite that mines few blocks but
- * takes a long time, chain time falls behind real time, and it never catches up
- * on its own because the network is not recreated between tests.
+ * Each test starts by reverting to a snapshot taken after the shared
+ * deployments, and evm_revert also rewinds the chain's clock to that snapshot.
+ * Wall clock keeps running regardless, so without a resync every test would
+ * start further behind real time than the last.
  *
  * That matters because `createOrder` defaults `startTime` to
- * `Math.floor(Date.now() / 1000)`, which is wall clock. Once the drift exceeds
- * the blocks a test mines, every order it creates has a `startTime` in the
- * chain's future, Seaport skips them all as not yet active, and a multi-order
- * fulfillment reverts with `NoSpecifiedOrdersAvailable()`.
+ * `Math.floor(Date.now() / 1000)`, which is wall clock. When the chain is
+ * behind, every order a test creates has a `startTime` in the chain's future,
+ * Seaport skips them all as not yet active, and a multi-order fulfillment
+ * reverts with `NoSpecifiedOrdersAvailable()`.
  *
- * The failure is timing-dependent rather than deterministic, which is why it
- * showed up only under `npm run coverage` (roughly 3x slower) and only
- * intermittently: it needs total suite wall time to outrun total blocks mined.
- *
- * Only ever moves the clock forward. When a test has mined enough blocks to put
- * chain time ahead of wall clock, this is a no-op, and
- * `evm_setNextBlockTimestamp` rejects a timestamp at or behind the current
- * block anyway.
+ * Only ever moves the clock forward. When a test has put chain time ahead of
+ * wall clock, this is a no-op.
  */
 export type ChainTimeProvider = {
   provider: {
@@ -61,7 +49,11 @@ export type ChainTimeProvider = {
 
 export const syncChainTimeToWallClock = async (
   ethers: ChainTimeProvider,
-  nowSeconds = Math.floor(Date.now() / 1000),
+  // Rounded up so the chain is never behind an order stamped with
+  // Math.floor(Date.now() / 1000) later in the same second. Anvil, unlike
+  // Hardhat, can mine several blocks with one timestamp, so nothing else
+  // closes that gap.
+  nowSeconds = Math.ceil(Date.now() / 1000),
 ) => {
   const latest = await ethers.provider.getBlock("latest")
 
@@ -74,6 +66,79 @@ export const syncChainTimeToWallClock = async (
   return true
 }
 
+type Deployment = {
+  seaportContract: SeaportContract
+  domainRegistry: DomainRegistry
+  testErc721: TestERC721
+  testErc1155: TestERC1155
+  testErc20: TestERC20
+  testErc20USDC: TestERC20USDC
+  testERC1271Wallet: TestERC1271Wallet
+}
+
+/**
+ * Contracts every suite starts with. They are deployed once per run, then
+ * the chain is snapshotted; each test reverts to that snapshot, so it sees the
+ * same addresses and fresh state without paying for the deployments again.
+ */
+let deployment: Deployment | undefined
+let snapshotId: string | undefined
+
+const deploy = async (ethers: TestEthers): Promise<Deployment> => {
+  const deployed = async <T extends { waitForDeployment(): Promise<T> }>(
+    contract: Promise<T>,
+  ) => (await contract).waitForDeployment()
+
+  const conduitController = await deployed(
+    (await ethers.getContractFactory("ConduitController")).deploy(),
+  )
+  const seaportContract = await deployed(
+    (await ethers.getContractFactory("Seaport")).deploy(
+      await conduitController.getAddress(),
+    ),
+  )
+
+  return {
+    // The test build of Seaport and the library's ABI-only binding describe
+    // the same contract, so the cast only swaps one generated type for the
+    // other.
+    seaportContract: seaportContract as unknown as SeaportContract,
+    domainRegistry: await deployed(
+      (await ethers.getContractFactory("DomainRegistry")).deploy(),
+    ),
+    testErc721: await deployed(
+      (await ethers.getContractFactory("TestERC721")).deploy(),
+    ),
+    testErc1155: await deployed(
+      (await ethers.getContractFactory("TestERC1155")).deploy(),
+    ),
+    testErc20: await deployed(
+      (await ethers.getContractFactory("TestERC20")).deploy(),
+    ),
+    testErc20USDC: await deployed(
+      (await ethers.getContractFactory("TestERC20USDC")).deploy(),
+    ),
+    testERC1271Wallet: await deployed(
+      (await ethers.getContractFactory("TestERC1271Wallet")).deploy(),
+    ),
+  }
+}
+
+/** Returns the chain to the post-deployment snapshot, deploying on first use. */
+const resetChain = async (ethers: TestEthers): Promise<Deployment> => {
+  if (deployment && snapshotId) {
+    const reverted = await ethers.provider.send("evm_revert", [snapshotId])
+    if (reverted !== true) {
+      throw new Error(`evm_revert(${snapshotId}) failed`)
+    }
+  } else {
+    deployment = await deploy(ethers)
+  }
+  // A snapshot is consumed by reverting to it, so take a fresh one each time.
+  snapshotId = await ethers.provider.send("evm_snapshot", [])
+  return deployment
+}
+
 export const describeWithFixture = (
   name: string,
   suiteCb: (fixture: Fixture) => unknown,
@@ -82,75 +147,22 @@ export const describeWithFixture = (
     const fixture: Partial<Fixture> = {}
 
     beforeEach(async () => {
-      const { ethers } = await hre.network.connect()
+      const ethers = getTestEthers()
+      const contracts = await resetChain(ethers)
 
-      const SeaportFactory = await ethers.getContractFactory(
-        "seaport-core/src/Seaport.sol:Seaport",
-      )
-
-      const ConduitControllerFactory = await ethers.getContractFactory(
-        "seaport-core/src/conduit/ConduitController.sol:ConduitController",
-      )
-
-      const conduitController = await ConduitControllerFactory.deploy()
-
-      const seaportContract = (await SeaportFactory.deploy(
-        await conduitController.getAddress(),
-      )) as SeaportContract
-      await seaportContract.waitForDeployment()
-
-      const DomainRegistryFactory =
-        await ethers.getContractFactory("DomainRegistry")
-      const domainRegistry = await DomainRegistryFactory.deploy()
-      await domainRegistry.waitForDeployment()
-
-      const seaport = new Seaport(ethers.provider as any, {
-        overrides: {
-          contractAddress: await seaportContract.getAddress(),
-          domainRegistryAddress: await domainRegistry.getAddress(),
-        },
-      })
+      const overrides = {
+        contractAddress: await contracts.seaportContract.getAddress(),
+        domainRegistryAddress: await contracts.domainRegistry.getAddress(),
+      }
       const [signer] = await ethers.getSigners()
-      const seaportWithSigner = new Seaport(signer as any, {
-        overrides: {
-          contractAddress: await seaportContract.getAddress(),
-          domainRegistryAddress: await domainRegistry.getAddress(),
-        },
-      })
-
-      const TestERC721 = await ethers.getContractFactory("TestERC721")
-      const testErc721 = await TestERC721.deploy()
-      await testErc721.waitForDeployment()
-
-      const TestERC1155 = await ethers.getContractFactory("TestERC1155")
-      const testErc1155 = await TestERC1155.deploy()
-      await testErc1155.waitForDeployment()
-
-      const TestERC20 = await ethers.getContractFactory("TestERC20")
-      const testErc20 = await TestERC20.deploy()
-      await testErc20.waitForDeployment()
-
-      const TestERC20USDC = await ethers.getContractFactory("TestERC20USDC")
-      const testErc20USDC = await TestERC20USDC.deploy()
-      await testErc20USDC.waitForDeployment()
-
-      const TestERC1271Wallet =
-        await ethers.getContractFactory("TestERC1271Wallet")
-      const testERC1271Wallet = await TestERC1271Wallet.deploy()
-      await testERC1271Wallet.waitForDeployment()
 
       // In order for cb to get the correct fixture values we have
-      // to pass a reference to an object that you we mutate.
-      fixture.seaportContract = seaportContract
-      fixture.seaport = seaport
-      fixture.seaportWithSigner = seaportWithSigner
-      fixture.domainRegistry = domainRegistry
-      fixture.testErc721 = testErc721
-      fixture.testErc1155 = testErc1155
-      fixture.testErc20 = testErc20
-      fixture.testErc20USDC = testErc20USDC
-      fixture.testERC1271Wallet = testERC1271Wallet
-      fixture.ethers = ethers
+      // to pass a reference to an object that we mutate.
+      Object.assign(fixture, contracts, {
+        seaport: new Seaport(ethers.provider, { overrides }),
+        seaportWithSigner: new Seaport(signer, { overrides }),
+        ethers,
+      })
 
       await syncChainTimeToWallClock(ethers)
     })

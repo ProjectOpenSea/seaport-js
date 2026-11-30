@@ -23,7 +23,7 @@ export const setBalance = async (
   address: string,
   amountEth = toBeHex(parseEther("10000")).replace("0x0", "0x"),
 ) => {
-  await (provider as any).send("hardhat_setBalance", [
+  await (provider as any).send("anvil_setBalance", [
     address,
     toBeHex(parseEther(amountEth)).replace("0x0", "0x"),
   ])

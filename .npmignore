@@ -1,4 +1,4 @@
-hardhat.config.ts
+foundry.toml
 scripts
 test
 coverage

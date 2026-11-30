@@ -41,7 +41,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const SRC = join(ROOT, "src")
 
 /** Generated output that lives under src/ but is not hand-written source. */
-const GENERATED_DIRS = new Set(["artifacts", "contracts", "typechain-types"])
+const GENERATED_DIRS = new Set(["abi", "contracts", "typechain-types"])
 
 /**
  * Read a file with its line endings normalised.

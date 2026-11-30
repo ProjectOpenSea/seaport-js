@@ -1,7 +1,10 @@
 import type { BigNumberish, TransactionResponse } from "ethers"
 import type { ItemType, OrderType } from "./constants"
-import type { TestERC20, TestERC721 } from "./typechain-types/index"
-import type { Seaport as SeaportContract } from "./typechain-types/seaport-core/src/Seaport"
+import type {
+  ERC20,
+  ERC721,
+  Seaport as SeaportContract,
+} from "./typechain-types"
 import type { TransactionMethods } from "./utils/usecase"
 
 export type { SeaportContract }
@@ -164,7 +167,7 @@ export type ApprovalAction = {
   itemType: ItemType
   operator: string
   transactionMethods: TransactionMethods<
-    TestERC721["setApprovalForAll"] | TestERC20["approve"]
+    ERC721["setApprovalForAll"] | ERC20["approve"]
   >
 }
 

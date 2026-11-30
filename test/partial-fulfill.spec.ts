@@ -1,10 +1,10 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { Interface, parseEther, parseUnits } from "ethers"
 import { SeaportABI } from "../src/abi/Seaport"
 import { ItemType, MAX_INT, OrderType } from "../src/constants"
-import type { TestERC1155 } from "../src/typechain-types/index"
 import type { CreateOrderInput, CurrencyItem } from "../src/types"
+import type { TestERC1155 } from "./typechain-types"
 import {
   getBalancesForFulfillOrder,
   verifyBalancesAfterFulfill,
@@ -15,9 +15,9 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user I want to buy now or accept an offer partially",
   fixture => {
-    let offerer: HardhatEthersSigner
-    let zone: HardhatEthersSigner
-    let fulfiller: HardhatEthersSigner
+    let offerer: JsonRpcSigner
+    let zone: JsonRpcSigner
+    let fulfiller: JsonRpcSigner
 
     let standardCreateOrderInput: CreateOrderInput
     let secondTestErc1155: TestERC1155

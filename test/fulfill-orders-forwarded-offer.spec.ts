@@ -1,5 +1,5 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther } from "ethers"
 import { ItemType } from "../src/constants"
 import type { CreateOrderInput, OrderWithCounter } from "../src/types"
@@ -8,10 +8,10 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user accepting several bids I want the batch check to know where the proceeds go",
   fixture => {
-    let offerer: HardhatEthersSigner
-    let zone: HardhatEthersSigner
-    let fulfiller: HardhatEthersSigner
-    let recipient: HardhatEthersSigner
+    let offerer: JsonRpcSigner
+    let zone: JsonRpcSigner
+    let fulfiller: JsonRpcSigner
+    let recipient: JsonRpcSigner
     let firstBid: OrderWithCounter
     let secondBid: OrderWithCounter
 

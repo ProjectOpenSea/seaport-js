@@ -1,5 +1,5 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { keccak256, toUtf8Bytes } from "ethers"
 import {
   OPENSEA_DOMAIN,
@@ -11,7 +11,7 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user I want to register or look up a domain",
   fixture => {
-    let user: HardhatEthersSigner
+    let user: JsonRpcSigner
 
     const expectedExampleDomainArray = [
       "join_tg_invmru_haha_fd06787(address,bool)",

@@ -1,0 +1,17 @@
+[profile.default]
+src = "src/contracts"
+out = "out"
+cache_path = "cache/forge"
+libs = ["node_modules"]
+solc_version = "0.8.24"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+remappings = [
+  "seaport-core/=node_modules/seaport-core/",
+  "seaport-types/=node_modules/seaport-types/",
+  "@rari-capital/solmate/=node_modules/@rari-capital/solmate/",
+]
+
+[lint]
+lint_on_build = false

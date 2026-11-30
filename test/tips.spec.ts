@@ -1,5 +1,5 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther } from "ethers"
 import { ItemType } from "../src/constants"
 import type { CreateOrderInput } from "../src/types"
@@ -9,9 +9,9 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a fulfiller I want to tip in a token the order does not carry",
   fixture => {
-    let offerer: HardhatEthersSigner
-    let fulfiller: HardhatEthersSigner
-    let tipRecipient: HardhatEthersSigner
+    let offerer: JsonRpcSigner
+    let fulfiller: JsonRpcSigner
+    let tipRecipient: JsonRpcSigner
     let erc20Listing: CreateOrderInput
     const nftId = "1"
     const listingPrice = parseEther("10")

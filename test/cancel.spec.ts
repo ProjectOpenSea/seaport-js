@@ -1,5 +1,5 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { concat, keccak256, parseEther, ZeroHash } from "ethers"
 import { ItemType } from "../src/constants"
 import type { CreateOrderInput } from "../src/types"
@@ -8,10 +8,10 @@ import { OVERRIDE_GAS_LIMIT } from "./utils/constants"
 import { describeWithFixture } from "./utils/setup"
 
 describeWithFixture("As a user I want to cancel an order", fixture => {
-  let offerer: HardhatEthersSigner
-  let zone: HardhatEthersSigner
-  let fulfiller: HardhatEthersSigner
-  let secondOfferer: HardhatEthersSigner
+  let offerer: JsonRpcSigner
+  let zone: JsonRpcSigner
+  let fulfiller: JsonRpcSigner
+  let secondOfferer: JsonRpcSigner
   let standardCreateOrderInput: CreateOrderInput
   const nftId = "1"
 

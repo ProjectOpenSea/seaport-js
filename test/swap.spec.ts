@@ -1,13 +1,13 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther } from "ethers"
 import { ItemType, MAX_INT } from "../src/constants"
-import type { TestERC721, TestERC1155 } from "../src/typechain-types/index"
 import type {
   ApprovalAction,
   CreateOrderAction,
   CreateOrderInput,
 } from "../src/types"
+import type { TestERC721, TestERC1155 } from "./typechain-types"
 import {
   getBalancesForFulfillOrder,
   verifyBalancesAfterFulfill,
@@ -17,9 +17,9 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user I want to swap any numbers of items",
   fixture => {
-    let offerer: HardhatEthersSigner
-    let zone: HardhatEthersSigner
-    let fulfiller: HardhatEthersSigner
+    let offerer: JsonRpcSigner
+    let zone: JsonRpcSigner
+    let fulfiller: JsonRpcSigner
 
     let secondTestErc721: TestERC721
     let secondTestErc1155: TestERC1155
