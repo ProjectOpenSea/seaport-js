@@ -1639,6 +1639,93 @@ describeWithFixture(
         )
       })
 
+      // `totalUnits` of an ERC1155 listed together and bought a few units at a
+      // time, with the offerer holding `offererUnits` of them at fulfillment.
+      const listUnits = async (totalUnits: number, offererUnits: number) => {
+        const { seaport, testErc1155 } = fixture
+
+        await testErc1155.mint(await offerer.getAddress(), nftId, totalUnits)
+
+        const listing = await (
+          await seaport.createOrder({
+            startTime: "0",
+            allowPartialFills: true,
+            offer: [
+              {
+                itemType: ItemType.ERC1155,
+                token: await testErc1155.getAddress(),
+                identifier: nftId,
+                amount: String(totalUnits),
+              },
+            ],
+            consideration: [
+              {
+                amount: parseEther(String(totalUnits)).toString(),
+                recipient: await offerer.getAddress(),
+              },
+            ],
+          })
+        ).executeAllActions()
+
+        if (offererUnits < totalUnits) {
+          await testErc1155
+            .connect(offerer)
+            .safeTransferFrom(
+              await offerer.getAddress(),
+              await zone.getAddress(),
+              nftId,
+              totalUnits - offererUnits,
+              "0x",
+            )
+        }
+
+        return listing
+      }
+
+      it("counts every unit of a partially fillable order passed once per unit", async () => {
+        const { seaport } = fixture
+
+        const listing = await listUnits(2, 1)
+
+        await expect(
+          seaport.fulfillOrders({
+            fulfillOrderDetails: [
+              { order: listing, unitsToFill: 1 },
+              { order: listing, unitsToFill: 1 },
+            ],
+            accountAddress: await fulfiller.getAddress(),
+          }),
+        ).to.be.rejectedWith(
+          "The offerer does not have the amount needed to create or fulfill.",
+        )
+      })
+
+      it("leaves out an entry Seaport skips because an earlier entry left too little of its order", async () => {
+        const { seaport, testErc1155 } = fixture
+
+        const listing = await listUnits(3, 2)
+
+        // 2 of 3 units, twice. Seaport skips the second entry rather than
+        // shrinking it to the 1 unit left, so only 2 units leave the offerer.
+        const { actions } = await seaport.fulfillOrders({
+          fulfillOrderDetails: [
+            { order: listing, unitsToFill: 2 },
+            { order: listing, unitsToFill: 2 },
+          ],
+          accountAddress: await fulfiller.getAddress(),
+        })
+        await (
+          await actions[actions.length - 1].transactionMethods.transact()
+        ).wait()
+
+        expect(
+          await testErc1155.balanceOf(await fulfiller.getAddress(), nftId),
+        ).to.eq(2n)
+        expect(
+          await testErc1155.balanceOf(await offerer.getAddress(), nftId),
+        ).to.eq(0n)
+      })
+
       it("allows a batch the offerer can cover in total", async () => {
         const { seaport, testErc721, testErc20 } = fixture
 
