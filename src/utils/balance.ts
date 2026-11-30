@@ -1,11 +1,7 @@
 import type { ethers } from "ethers"
 import { ItemType } from "../constants"
-import {
-  TestERC20__factory,
-  TestERC721__factory,
-  TestERC1155__factory,
-} from "../typechain-types/index"
 import type { InputCriteria, Item } from "../types"
+import { connectERC20, connectERC721, connectERC1155 } from "./contracts"
 import { isErc20Item, isErc721Item, isErc1155Item } from "./item"
 
 export const balanceOf = async (
@@ -15,7 +11,7 @@ export const balanceOf = async (
   criteria?: InputCriteria,
 ): Promise<bigint> => {
   if (isErc721Item(item.itemType)) {
-    const contract = TestERC721__factory.connect(item.token, provider)
+    const contract = connectERC721(item.token, provider)
 
     if (item.itemType === ItemType.ERC721_WITH_CRITERIA) {
       return criteria
@@ -31,7 +27,7 @@ export const balanceOf = async (
       .ownerOf(item.identifierOrCriteria)
       .then(ownerOf => BigInt(ownerOf.toLowerCase() === owner.toLowerCase()))
   } else if (isErc1155Item(item.itemType)) {
-    const contract = TestERC1155__factory.connect(item.token, provider)
+    const contract = connectERC1155(item.token, provider)
 
     if (item.itemType === ItemType.ERC1155_WITH_CRITERIA) {
       if (!criteria) {
@@ -49,7 +45,7 @@ export const balanceOf = async (
   }
 
   if (isErc20Item(item.itemType)) {
-    const contract = TestERC20__factory.connect(item.token, provider)
+    const contract = connectERC20(item.token, provider)
     return contract.balanceOf(owner)
   }
 

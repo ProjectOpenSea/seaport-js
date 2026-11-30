@@ -5,10 +5,5 @@
     "module": "commonjs",
     "moduleResolution": "bundler"
   },
-  "exclude": [
-    "./src/artifacts/**/*",
-    "./src/typechain-types/**/*",
-    "./test",
-    "./hardhat.config.ts"
-  ]
+  "exclude": ["./test"]
 }

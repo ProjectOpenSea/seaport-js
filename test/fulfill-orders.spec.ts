@@ -1,24 +1,24 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther } from "ethers"
 import { ItemType, MAX_INT } from "../src/constants"
-import type { TestERC721, TestERC1155 } from "../src/typechain-types/index"
 import type {
   ApprovalAction,
   CreateOrderInput,
   CurrencyItem,
 } from "../src/types"
 import { getTagFromDomain } from "../src/utils/usecase"
+import type { TestERC721, TestERC1155 } from "./typechain-types"
 import { OPENSEA_DOMAIN, OPENSEA_DOMAIN_TAG } from "./utils/constants"
 import { describeWithFixture } from "./utils/setup"
 
 describeWithFixture(
   "As a user I want to buy multiple listings or accept multiple offers",
   fixture => {
-    let offerer: HardhatEthersSigner
-    let secondOfferer: HardhatEthersSigner
-    let zone: HardhatEthersSigner
-    let fulfiller: HardhatEthersSigner
+    let offerer: JsonRpcSigner
+    let secondOfferer: JsonRpcSigner
+    let zone: JsonRpcSigner
+    let fulfiller: JsonRpcSigner
     let firstStandardCreateOrderInput: CreateOrderInput
     let secondStandardCreateOrderInput: CreateOrderInput
     let thirdStandardCreateOrderInput: CreateOrderInput
@@ -204,16 +204,18 @@ describeWithFixture(
               ),
             }
 
-            ;[
+            // Awaited in order: the fulfiller must hold all three amounts before
+            // the batch balance check runs.
+            for (const createOrderInput of [
               firstStandardCreateOrderInput,
               secondStandardCreateOrderInput,
               thirdStandardCreateOrderInput,
-            ].forEach(async createOrderInput => {
+            ]) {
               await testErc20.mint(
                 await fulfiller.getAddress(),
                 (createOrderInput.consideration[0] as CurrencyItem).amount,
               )
-            })
+            }
           })
 
           it("3 ERC721 <=> ERC20", async () => {
@@ -675,16 +677,18 @@ describeWithFixture(
               ),
             }
 
-            ;[
+            // Awaited in order: the fulfiller must hold all three amounts before
+            // the batch balance check runs.
+            for (const createOrderInput of [
               firstStandardCreateOrderInput,
               secondStandardCreateOrderInput,
               thirdStandardCreateOrderInput,
-            ].forEach(async createOrderInput => {
+            ]) {
               await testErc20.mint(
                 await fulfiller.getAddress(),
                 (createOrderInput.consideration[0] as CurrencyItem).amount,
               )
-            })
+            }
           })
 
           it("3 ERC1155 <=> ERC20", async () => {
@@ -1250,7 +1254,7 @@ describeWithFixture(
         )
 
         const listing = async (
-          seller: HardhatEthersSigner,
+          seller: JsonRpcSigner,
           identifier: string,
           price: string,
         ) =>
@@ -1333,7 +1337,7 @@ describeWithFixture(
         ).wait()
 
         const listing = async (
-          seller: HardhatEthersSigner,
+          seller: JsonRpcSigner,
           identifier: string,
           price: string,
         ) =>
@@ -1404,7 +1408,7 @@ describeWithFixture(
         )
 
         const listing = async (
-          seller: HardhatEthersSigner,
+          seller: JsonRpcSigner,
           identifier: string,
           price: string,
         ) =>
@@ -1458,7 +1462,7 @@ describeWithFixture(
         )
 
         const listing = async (
-          seller: HardhatEthersSigner,
+          seller: JsonRpcSigner,
           identifier: string,
           price: string,
         ) =>

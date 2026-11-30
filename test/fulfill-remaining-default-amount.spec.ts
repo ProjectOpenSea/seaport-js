@@ -1,5 +1,5 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther } from "ethers"
 import { ItemType } from "../src/constants"
 import type { CreateOrderInput } from "../src/types"
@@ -17,9 +17,9 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user I want the default fill-remaining path to send the exact amount owed",
   fixture => {
-    let offerer: HardhatEthersSigner
-    let firstFulfiller: HardhatEthersSigner
-    let secondFulfiller: HardhatEthersSigner
+    let offerer: JsonRpcSigner
+    let firstFulfiller: JsonRpcSigner
+    let secondFulfiller: JsonRpcSigner
 
     const totalUnits = 3
     // 9, not 10: gcd(3, 9 ETH in wei) is 3, so the order is genuinely

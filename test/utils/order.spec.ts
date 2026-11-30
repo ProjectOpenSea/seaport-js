@@ -130,7 +130,7 @@ describe("deductFees fee-basisPoints bound", () => {
 // a create action, mutating it, and having the SDK sign different terms than
 // what was exposed -- see the JSDoc on freezeOrderComponents for the full
 // rationale. It's only otherwise exercised indirectly through the
-// hardhat-network-backed execute-approvals.spec.ts, so it's worth covering as a
+// anvil-backed execute-approvals.spec.ts, so it's worth covering as a
 // fast, isolated unit here.
 describe("freezeOrderComponents", () => {
   const orderComponents = (): OrderComponents => ({
@@ -269,7 +269,7 @@ describe("generateRandomSalt without Node globals", () => {
 // fully-populated { itemType, token, identifierOrCriteria, startAmount, endAmount }
 // shape the protocol signs over, applying the amount defaults each variant
 // relies on. It is only otherwise exercised indirectly through the
-// hardhat-network-backed create-order specs, so pin its branch-by-branch
+// anvil-backed create-order specs, so pin its branch-by-branch
 // behavior here as fast, isolated units.
 describe("mapInputItemToOfferItem", () => {
   const token = "0x0000000000000000000000000000000000000005"

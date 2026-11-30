@@ -9,10 +9,8 @@
       "!**/lib",
       "!**/cache",
       "!**/coverage",
-      "!**/artifacts",
       "!**/typechain-types",
-      "!**/src/typechain-types",
-      "!**/src/artifacts",
+      "!**/out",
       "!**/package-lock.json"
     ]
   },
@@ -34,7 +32,7 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
+      "preset": "recommended",
       "suspicious": {
         "noConsole": "off",
         "noExplicitAny": "off",

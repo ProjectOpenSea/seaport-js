@@ -1,5 +1,5 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther } from "ethers"
 import { ItemType } from "../src/constants"
 import type { OrderWithCounter } from "../src/types"
@@ -8,9 +8,9 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a seller I want to sell two NFTs into one collection offer in a batch",
   fixture => {
-    let offerer: HardhatEthersSigner
-    let fulfiller: HardhatEthersSigner
-    let zone: HardhatEthersSigner
+    let offerer: JsonRpcSigner
+    let fulfiller: JsonRpcSigner
+    let zone: JsonRpcSigner
     let order: OrderWithCounter
 
     const firstNftId = "1"

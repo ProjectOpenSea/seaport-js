@@ -1,5 +1,5 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther } from "ethers"
 import { ItemType, MAX_INT, OrderType } from "../src/constants"
 import type { CreateOrderInput, CurrencyItem } from "../src/types"
@@ -14,9 +14,9 @@ import { describeWithFixture } from "./utils/setup"
 const SECONDS_IN_WEEK = 604800
 
 describeWithFixture("As a user I want to create a dutch auction", fixture => {
-  let offerer: HardhatEthersSigner
-  let zone: HardhatEthersSigner
-  let fulfiller: HardhatEthersSigner
+  let offerer: JsonRpcSigner
+  let zone: JsonRpcSigner
+  let fulfiller: JsonRpcSigner
 
   let standardCreateOrderInput: CreateOrderInput
   let startTime: string
@@ -760,6 +760,12 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           transactionMethods: action.transactionMethods,
         })
 
+        // Mine the fill one second past the halfway point. Hardhat always
+        // advanced the clock per block; anvil can reuse a timestamp, which
+        // would fill at exactly halfway and round the descending amount up.
+        await fixture.ethers.provider.send("evm_setNextBlockTimestamp", [
+          nextBlockTimestamp + 1,
+        ])
         const transaction = await action.transactionMethods.transact()
 
         expect(transaction.data.slice(-8)).to.eq(getTagFromDomain(GEM_DOMAIN))
@@ -871,6 +877,13 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           type: "exchange",
           transactionMethods: fulfillAction.transactionMethods,
         })
+
+        // Mine the fill after the halfway point, as in the ETH case above. The
+        // approval may already have used halfway + 1.
+        const latest = await fixture.ethers.provider.getBlock("latest")
+        await fixture.ethers.provider.send("evm_setNextBlockTimestamp", [
+          Math.max(nextBlockTimestamp, latest!.timestamp) + 1,
+        ])
 
         const transaction = await fulfillAction.transactionMethods.transact()
 

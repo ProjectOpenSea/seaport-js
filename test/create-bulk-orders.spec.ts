@@ -9,7 +9,6 @@ import {
 } from "ethers"
 import { ItemType, MAX_INT, NO_CONDUIT, OrderType } from "../src/constants"
 import { Seaport } from "../src/seaport"
-import { ConduitController__factory } from "../src/typechain-types/index"
 import type {
   ApprovalAction,
   BasicErc721Item,
@@ -18,6 +17,7 @@ import type {
 } from "../src/types"
 import { getApprovalActions } from "../src/utils/approval"
 import { generateRandomSalt } from "../src/utils/order"
+import { ConduitController__factory } from "./typechain-types"
 import { describeWithFixture } from "./utils/setup"
 import { WrappedDigestSigner } from "./utils/wrapped-digest-signer"
 

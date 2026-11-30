@@ -1,5 +1,5 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther, type Signer } from "ethers"
 import { ItemType, MAX_INT } from "../src/constants"
 import type {
@@ -28,9 +28,9 @@ const orderToAdvancedOrder = (order: Order): AdvancedOrder => ({
 })
 
 describeWithFixture("As a user I want to match an advanced order", fixture => {
-  let offerer: HardhatEthersSigner
-  let zone: HardhatEthersSigner
-  let privateListingRecipient: HardhatEthersSigner
+  let offerer: JsonRpcSigner
+  let zone: JsonRpcSigner
+  let privateListingRecipient: JsonRpcSigner
   let privateListingCreateOrderInput: CreateOrderInput
   const nftId = "1"
   const erc1155Amount = "3"

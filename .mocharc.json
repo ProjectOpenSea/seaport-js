@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json.schemastore.org/mocharc.json",
+  "node-option": ["import=tsx"],
+  "require": ["test/utils/anvil.ts", "test/utils/mocha-setup.ts"],
+  "spec": ["test/**/*.spec.ts"],
+  "timeout": 60000
+}

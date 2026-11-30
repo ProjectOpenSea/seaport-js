@@ -1,5 +1,5 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther, ZeroHash } from "ethers"
 import { ItemType, OrderType } from "../src/constants"
 import type { OrderWithCounter } from "../src/types"
@@ -8,9 +8,9 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user I want a clear error when I ask for part of an order that cannot be split",
   fixture => {
-    let offerer: HardhatEthersSigner
-    let secondOfferer: HardhatEthersSigner
-    let fulfiller: HardhatEthersSigner
+    let offerer: JsonRpcSigner
+    let secondOfferer: JsonRpcSigner
+    let fulfiller: JsonRpcSigner
     let order: OrderWithCounter
     let otherOrder: OrderWithCounter
 

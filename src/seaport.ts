@@ -21,11 +21,7 @@ import {
   SEAPORT_CONTRACT_NAME,
   SEAPORT_CONTRACT_VERSION_V1_6,
 } from "./constants"
-import {
-  type DomainRegistry,
-  DomainRegistry__factory,
-  Seaport__factory,
-} from "./typechain-types/index"
+import type { DomainRegistry } from "./typechain-types"
 import type {
   AdvancedOrder,
   ApprovalAction,
@@ -54,6 +50,7 @@ import {
   type InsufficientApprovals,
   validateOfferBalancesAndApprovals,
 } from "./utils/balanceAndApprovalCheck"
+import { connectDomainRegistry, connectSeaport } from "./utils/contracts"
 import { getBulkOrderTree } from "./utils/eip712/bulk-orders"
 import {
   assertUnitsToFillIsPositive,
@@ -152,14 +149,11 @@ export class Seaport {
 
     const seaportContractAddress =
       overrides?.contractAddress ?? CROSS_CHAIN_SEAPORT_V1_6_ADDRESS
-    this.contract = Seaport__factory.connect(
-      seaportContractAddress,
-      this.provider,
-    )
+    this.contract = connectSeaport(seaportContractAddress, this.provider)
 
     const domainRegistryContractAddress =
       overrides?.domainRegistryAddress ?? DOMAIN_REGISTRY_ADDRESS
-    this.domainRegistry = DomainRegistry__factory.connect(
+    this.domainRegistry = connectDomainRegistry(
       domainRegistryContractAddress,
       this.provider,
     )

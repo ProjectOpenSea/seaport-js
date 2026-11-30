@@ -1,5 +1,5 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther } from "ethers"
 import { ItemType } from "../src/constants"
 import type { OrderWithCounter } from "../src/types"
@@ -8,7 +8,7 @@ import { OPENSEA_DOMAIN } from "./utils/constants"
 import { describeWithFixture } from "./utils/setup"
 
 describeWithFixture("estimateGas on a domain tagged call", fixture => {
-  let offerer: HardhatEthersSigner
+  let offerer: JsonRpcSigner
   let order: OrderWithCounter
 
   beforeEach(async () => {

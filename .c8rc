@@ -1,5 +1,5 @@
 {
   "reporter": ["lcov", "text"],
   "src": ["src"],
-  "exclude": ["hardhat.config.ts", "src/abi/*"]
+  "exclude": ["src/abi/*", "src/typechain-types/*", "test/**"]
 }

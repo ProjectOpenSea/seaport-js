@@ -1,15 +1,15 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther } from "ethers"
 import { ItemType } from "../src/constants"
-import type { TestExtraDataZone } from "../src/typechain-types"
+import type { TestExtraDataZone } from "./typechain-types"
 import { describeWithFixture } from "./utils/setup"
 
 describeWithFixture(
   "As a user I want the extraData I pass to fulfillOrder to reach the zone",
   fixture => {
-    let offerer: HardhatEthersSigner
-    let fulfiller: HardhatEthersSigner
+    let offerer: JsonRpcSigner
+    let fulfiller: JsonRpcSigner
     let zone: TestExtraDataZone
     const extraData = "0x1234abcd"
 

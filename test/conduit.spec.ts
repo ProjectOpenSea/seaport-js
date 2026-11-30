@@ -1,21 +1,21 @@
-import type { HardhatEthersSigner } from "@nomicfoundation/hardhat-ethers/types"
 import { expect } from "chai"
+import type { JsonRpcSigner } from "ethers"
 import { parseEther } from "ethers"
 import { ItemType } from "../src/constants"
 import { Seaport } from "../src/seaport"
-import { ConduitController__factory } from "../src/typechain-types/index"
 import type {
   ApprovalAction,
   CreateOrderInput,
   OrderWithCounter,
 } from "../src/types"
+import { ConduitController__factory } from "./typechain-types"
 import { describeWithFixture } from "./utils/setup"
 
 describeWithFixture(
   "As a user I want a conduit key to resolve whatever hex case it arrives in",
   fixture => {
-    let offerer: HardhatEthersSigner
-    let fulfiller: HardhatEthersSigner
+    let offerer: JsonRpcSigner
+    let fulfiller: JsonRpcSigner
     let seaport: Seaport
     let conduitKey: string
     let conduit: string
