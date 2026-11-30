@@ -231,11 +231,14 @@ describe("generateRandomSalt domain tag", () => {
     }
   })
 
-  it("emits a full 32-byte salt regardless of the domain", () => {
+  it("lays out a salt as tag, twenty zero bytes, then eight random bytes", () => {
     for (const domain of [...zeroLeadingDomains, "opensea.io", "gem.xyz"]) {
-      expect(numberToHex(generateRandomSalt(domain), { size: 32 })).to.match(
-        /^0x[0-9a-f]{64}$/,
-      )
+      const salt = generateRandomSalt(domain)
+      // Fits in a uint256, with the tag in the top four bytes.
+      expect(salt < 2n ** 256n).to.be.true
+      expect(BigInt(salt >> 224n)).to.eq(BigInt(tagOf(domain)))
+      // The twenty bytes between the tag and the random tail are zero.
+      expect((salt >> 64n) & ((1n << 160n) - 1n)).to.eq(0n)
     }
   })
 
@@ -264,8 +267,11 @@ describe("generateRandomSalt without Node globals", () => {
         /^0x0{48}[0-9a-f]{16}$/,
       )
       expect(
-        numberToHex(generateRandomSalt("opensea.io"), { size: 32 }),
-      ).to.match(/^0x[0-9a-f]{64}$/)
+        numberToHex(generateRandomSalt("opensea.io"), { size: 32 }).slice(
+          0,
+          10,
+        ),
+      ).to.eq(getTagFromDomain("opensea.io"))
     } finally {
       globalThis.Buffer = originalBuffer
     }

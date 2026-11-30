@@ -75,7 +75,7 @@ import {
   shouldUseBasicFulfill,
   validateAndSanitizeFromOrderStatus,
 } from "./utils/fulfill"
-import { getOrderHash } from "./utils/hash"
+import { getOrderHash, toTypedOrderComponents } from "./utils/hash"
 import {
   getSummedTokenAndIdentifierAmounts,
   isCurrencyItem,
@@ -148,8 +148,6 @@ export class Seaport {
 
   private readonly defaultConduitKey: Hex
 
-  private chainId?: number
-
   /**
    * @param config.publicClient - Reads chain state, simulates and estimates gas.
    * @param config.walletClient - Signs orders and sends transactions. Optional for read-only use.
@@ -211,13 +209,32 @@ export class Seaport {
    * Throws when there is neither, since every caller needs an address.
    */
   private _getAccount(account?: AccountOption): AccountOption {
-    const resolved = account ?? this.walletClient?.account
+    const resolved = this._resolveAccount(account)
     if (!resolved) {
       throw new Error(
         "No account to act as. Pass `account`, or create the walletClient with an account.",
       )
     }
     return resolved
+  }
+
+  /**
+   * The account passed in, else the wallet client's. An address that is the
+   * wallet client's own account resolves to that account object, so a local
+   * (private key) account keeps signing locally. viem would otherwise treat the
+   * bare address as a JSON-RPC account and ask the node to sign, which a hosted
+   * node refuses; 5.x always signed with the configured signer.
+   */
+  private _resolveAccount(account?: AccountOption): AccountOption | undefined {
+    const own = this.walletClient?.account
+    if (
+      typeof account === "string" &&
+      own &&
+      isAddressEqual(account, own.address)
+    ) {
+      return own
+    }
+    return account ?? own
   }
 
   private _requireWalletClient() {
@@ -649,13 +666,15 @@ export class Seaport {
    * @returns domain data
    */
   private async _getDomainData() {
-    this.chainId ??=
-      this.publicClient.chain?.id ?? (await this.publicClient.getChainId())
+    // Asked of the node each time, as 5.x did: a client's configured chain can
+    // differ from the node it talks to, and a browser wallet can switch chains,
+    // and either would sign over a domain Seaport rejects.
+    const chainId = await this.publicClient.getChainId()
 
     return {
       name: SEAPORT_CONTRACT_NAME,
       version: this.config.seaportVersion,
-      chainId: this.chainId,
+      chainId,
       verifyingContract: this.seaportAddress,
     }
   }
@@ -665,13 +684,13 @@ export class Seaport {
       domain: await this._getDomainData(),
       types: EIP_712_ORDER_TYPE,
       primaryType: "OrderComponents",
-      message: orderComponents,
+      message: toTypedOrderComponents(orderComponents),
     }) as const
 
   private _getBulkOrderTypedData = async (
     orderComponents: readonly OrderComponents[],
   ) => {
-    const tree = getBulkOrderTree(orderComponents)
+    const tree = getBulkOrderTree(orderComponents.map(toTypedOrderComponents))
     return {
       tree,
       typedData: {
@@ -833,7 +852,7 @@ export class Seaport {
   ): TransactionMethods<SeaportFunctionResult<F>> {
     return getTransactionMethods({
       clients: this.clients,
-      account: account ?? this.walletClient?.account,
+      account: this._resolveAccount(account),
       address: this.seaportAddress,
       abi: seaportAbi,
       functionName,
@@ -1399,7 +1418,7 @@ export class Seaport {
   ): TransactionMethods<Hex> {
     return getTransactionMethods({
       clients: this.clients,
-      account: account ?? this.walletClient?.account,
+      account: this._resolveAccount(account),
       address: this.domainRegistryAddress,
       abi: domainRegistryAbi,
       functionName: "setDomain",

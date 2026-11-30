@@ -178,11 +178,8 @@ describeWithFixture(
             secondTestErc721.read.ownerOf([nftId]),
           ])
 
-        expect(
-          [fulfillerOwned, fulfillerOwned2].every(
-            async owner => owner === fulfiller,
-          ),
-        ).to.be.true
+        expect(fulfillerOwned).to.eq(fulfiller)
+        expect(fulfillerOwned2).to.eq(fulfiller)
         expect(offererOwned).to.eq(offerer)
       })
     })

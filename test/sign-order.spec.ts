@@ -2,6 +2,8 @@ import { expect } from "chai"
 import {
   type Address,
   concat,
+  createWalletClient,
+  custom,
   encodeAbiParameters,
   getContract,
   type Hex,
@@ -12,7 +14,12 @@ import {
   zeroAddress,
   zeroHash,
 } from "viem"
-import { generatePrivateKey, privateKeyToAddress, sign } from "viem/accounts"
+import {
+  generatePrivateKey,
+  privateKeyToAccount,
+  privateKeyToAddress,
+  sign,
+} from "viem/accounts"
 import { ItemType, MAX_INT, NO_CONDUIT, OrderType } from "../src/constants"
 import { Seaport } from "../src/seaport"
 import type {
@@ -438,6 +445,98 @@ describeWithFixture(
       ).to.be.rejectedWith(
         "Seaport only reads a 64 or 65 byte signature as a bulk order signature, but the signer returned 130 bytes",
       )
+    })
+    describe("with a private key wallet client", () => {
+      const localSeaport = (privateKey: Hex) => {
+        const { publicClient, chain, seaportContract, domainRegistry } = fixture
+        const account = privateKeyToAccount(privateKey)
+        // Refuses node-side signing, as a hosted RPC endpoint does, so a
+        // signature can only come from the local key.
+        const transport = custom({
+          request: ({ method, params }) => {
+            if (method.startsWith("eth_sign")) {
+              throw new Error(`the node cannot sign (${method})`)
+            }
+            return publicClient.request({ method, params } as never)
+          },
+        })
+        return new Seaport({
+          publicClient,
+          walletClient: createWalletClient({ chain, transport, account }),
+          seaportAddress: seaportContract.address,
+          domainRegistryAddress: domainRegistry.address,
+        })
+      }
+
+      const listingInput = (): CreateOrderInput => ({
+        startTime: 0n,
+        offer: [{ amount: parseEther("1") }],
+        consideration: [
+          {
+            itemType: ItemType.ERC721,
+            token: fixture.testErc721.address,
+            identifier: 1n,
+          },
+        ],
+      })
+
+      it("signs locally when the account is passed as the wallet's own address", async () => {
+        const privateKey = generatePrivateKey()
+        const address = privateKeyToAddress(privateKey)
+        await fixture.testClient.setBalance({
+          address,
+          value: parseEther("10"),
+        })
+        const seaport = localSeaport(privateKey)
+
+        const { executeAllActions } = await seaport.createOrder(
+          listingInput(),
+          {
+            account: address,
+          },
+        )
+        const order = await executeAllActions()
+
+        expect(order.parameters.offerer).to.eq(address)
+        expect(size(order.signature)).to.eq(64)
+        expect(
+          await seaport.signOrder(order.parameters, { account: address }),
+        ).to.eq(order.signature)
+      })
+
+      it("sends the wallet only the fields the EIP-712 type declares", async () => {
+        const privateKey = generatePrivateKey()
+        const address = privateKeyToAddress(privateKey)
+        await fixture.testClient.setBalance({
+          address,
+          value: parseEther("10"),
+        })
+        const seaport = localSeaport(privateKey)
+
+        const { actions } = await seaport.createOrder(listingInput())
+        const createAction = actions[actions.length - 1]
+        if (createAction.type !== "create") throw new Error("no create action")
+
+        const payload = JSON.parse(await createAction.getMessageToSign())
+        expect(payload.message).to.not.have.property(
+          "totalOriginalConsiderationItems",
+        )
+        expect(Object.keys(payload.message)).to.have.members(
+          payload.types.OrderComponents.map(
+            ({ name }: { name: string }) => name,
+          ),
+        )
+        expect(Object.keys(payload.message.offer[0])).to.have.members(
+          payload.types.OfferItem.map(({ name }: { name: string }) => name),
+        )
+        expect(payload.domain.chainId).to.eq(
+          await fixture.publicClient.getChainId(),
+        )
+        // The order itself keeps the field.
+        expect(
+          createAction.orderComponents.totalOriginalConsiderationItems,
+        ).to.eq(1n)
+      })
     })
   },
 )
