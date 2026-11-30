@@ -68,6 +68,9 @@ export const getTestEthers = (): TestEthers => {
     // the previous case would be wrong.
     cacheTimeout: -1,
     pollingInterval: 50,
+    // Every call is sequential in a test, so batching only adds its 10ms
+    // stall to each request.
+    batchMaxCount: 1,
   })
 
   let signers: Promise<JsonRpcSigner[]> | undefined

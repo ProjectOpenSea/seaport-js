@@ -204,16 +204,18 @@ describeWithFixture(
               ),
             }
 
-            ;[
+            // Awaited in order: the fulfiller must hold all three amounts before
+            // the batch balance check runs.
+            for (const createOrderInput of [
               firstStandardCreateOrderInput,
               secondStandardCreateOrderInput,
               thirdStandardCreateOrderInput,
-            ].forEach(async createOrderInput => {
+            ]) {
               await testErc20.mint(
                 await fulfiller.getAddress(),
                 (createOrderInput.consideration[0] as CurrencyItem).amount,
               )
-            })
+            }
           })
 
           it("3 ERC721 <=> ERC20", async () => {
@@ -675,16 +677,18 @@ describeWithFixture(
               ),
             }
 
-            ;[
+            // Awaited in order: the fulfiller must hold all three amounts before
+            // the batch balance check runs.
+            for (const createOrderInput of [
               firstStandardCreateOrderInput,
               secondStandardCreateOrderInput,
               thirdStandardCreateOrderInput,
-            ].forEach(async createOrderInput => {
+            ]) {
               await testErc20.mint(
                 await fulfiller.getAddress(),
                 (createOrderInput.consideration[0] as CurrencyItem).amount,
               )
-            })
+            }
           })
 
           it("3 ERC1155 <=> ERC20", async () => {
