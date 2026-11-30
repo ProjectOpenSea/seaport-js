@@ -301,6 +301,10 @@ export class Seaport {
       // signed below; see freezeOrderComponents.
       allOrderComponents.push(freezeOrderComponents(orderComponents))
 
+      if (operator === undefined) {
+        continue
+      }
+
       const batch = offersByOperator.get(operator.toLowerCase()) ?? {
         operator,
         offer: [],
@@ -417,8 +421,6 @@ export class Seaport {
 
     const totalCurrencyAmount = totalItemsAmount(currencies)
 
-    const operator = this._getConduit(conduitKey)
-
     const orderType = this._getOrderTypeFromOrderOptions({
       allowPartialFills,
       restrictedByZone,
@@ -470,8 +472,13 @@ export class Seaport {
 
     let balancesAndApprovals: BalancesAndApprovals = []
     const approvalActions: ApprovalAction[] = []
+    // Only the balance and approval checks need the conduit's address. Seaport
+    // resolves the conduit from its key onchain, so with the checks off an
+    // order can use a conduit this instance has no mapping for.
+    let operator: string | undefined
 
     if (this.config.balanceAndApprovalChecksOnOrderCreation) {
+      operator = this._getConduit(conduitKey)
       balancesAndApprovals = await getBalancesAndApprovals({
         owner: offerer,
         items: offerItems,
@@ -517,10 +524,19 @@ export class Seaport {
    * case and still be the same value on chain. Looking it up as a raw string
    * would miss on a key that only differs in case, leaving the operator
    * undefined and failing later with an error that names neither the conduit
-   * nor the key.
+   * nor the key. A key that is not configured at all, such as one on an order
+   * from another marketplace, fails here for the same reason.
    */
   private _getConduit(conduitKey: string): string {
-    return this.config.conduitKeyToConduit[conduitKey.toLowerCase()]
+    const conduit = this.config.conduitKeyToConduit[conduitKey.toLowerCase()]
+
+    if (!conduit) {
+      throw new Error(
+        `Unknown conduit key ${conduitKey}. Add it with its conduit address to the conduitKeyToConduit setting.`,
+      )
+    }
+
+    return conduit
   }
 
   private async _getSigner(
