@@ -1,6 +1,5 @@
 import { expect } from "chai"
-import type { JsonRpcSigner } from "ethers"
-import { parseEther } from "ethers"
+import { type Address, type Hash, parseEther } from "viem"
 import { ItemType, MAX_INT, OrderType } from "../src/constants"
 import type { CreateOrderInput, CurrencyItem } from "../src/types"
 import { generateRandomSalt } from "../src/utils/order"
@@ -11,25 +10,28 @@ import {
 } from "./utils/balance"
 import { describeWithFixture } from "./utils/setup"
 
-const SECONDS_IN_WEEK = 604800
+const SECONDS_IN_WEEK = 604800n
 
 describeWithFixture("As a user I want to create a dutch auction", fixture => {
-  let offerer: JsonRpcSigner
-  let zone: JsonRpcSigner
-  let fulfiller: JsonRpcSigner
+  let offerer: Address
+  let zone: Address
+  let fulfiller: Address
 
   let standardCreateOrderInput: CreateOrderInput
-  let startTime: string
-  let endTime: string
+  let startTime: bigint
+  let endTime: bigint
 
-  const nftId = "1"
-  const erc1155Amount = "5"
+  const nftId = 1n
+  const erc1155Amount = 5n
 
   const GEM_DOMAIN = "gem.xyz"
 
+  // The fill transaction itself, to read the domain tag off its calldata.
+  const getTransactionInput = async (hash: Hash) =>
+    (await fixture.publicClient.getTransaction({ hash })).input
+
   beforeEach(async () => {
-    const { ethers } = fixture
-    ;[offerer, zone, fulfiller] = await ethers.getSigners()
+    ;[offerer, zone, fulfiller] = fixture.accounts
   })
 
   describe("A single ERC721 is to be transferred", () => {
@@ -38,14 +40,14 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
         const { testErc721 } = fixture
 
         // Mint ERC721 to offerer
-        await testErc721.mint(await offerer.getAddress(), nftId)
+        await testErc721.write.mint([offerer, nftId])
 
-        startTime = (await fixture.ethers.provider.getBlock(
-          "latest",
-        ))!.timestamp.toString()
+        startTime = (
+          await fixture.publicClient.getBlock({ blockTag: "latest" })
+        ).timestamp
 
         // Ends one week from the start date
-        endTime = (BigInt(startTime) + BigInt(SECONDS_IN_WEEK)).toString()
+        endTime = startTime + SECONDS_IN_WEEK
 
         standardCreateOrderInput = {
           startTime,
@@ -54,19 +56,19 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           offer: [
             {
               itemType: ItemType.ERC721,
-              token: await testErc721.getAddress(),
+              token: testErc721.address,
               identifier: nftId,
             },
           ],
           consideration: [
             {
-              amount: parseEther("10").toString(),
-              endAmount: parseEther("20").toString(),
-              recipient: await offerer.getAddress(),
+              amount: parseEther("10"),
+              endAmount: parseEther("20"),
+              recipient: offerer,
             },
           ],
           // 2.5% fee
-          fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+          fees: [{ recipient: zone, basisPoints: 250 }],
         }
       })
 
@@ -83,22 +85,22 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         const ownerToTokenToIdentifierBalances =
           await getBalancesForFulfillOrder(
-            fixture.ethers.provider,
+            fixture.publicClient,
             order,
-            await fulfiller.getAddress(),
+            fulfiller,
           )
 
-        const nextBlockTimestamp = (Number(startTime) + Number(endTime)) / 2
+        const nextBlockTimestamp = (startTime + endTime) / 2n
 
         // Set the next block to be the halfway point between startTime and endTime
-        await fixture.ethers.provider.send("evm_setNextBlockTimestamp", [
-          nextBlockTimestamp,
-        ])
-        await fixture.ethers.provider.send("evm_mine", [])
+        await fixture.testClient.setNextBlockTimestamp({
+          timestamp: nextBlockTimestamp,
+        })
+        await fixture.testClient.mine({ blocks: 1 })
 
         const { actions } = await seaport.fulfillOrder({
           order,
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
           domain: GEM_DOMAIN,
         })
 
@@ -111,29 +113,35 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           transactionMethods: action.transactionMethods,
         })
 
-        const transaction = await action.transactionMethods.transact()
+        const hash = await action.transactionMethods.transact()
 
-        expect(transaction.data.slice(-8)).to.eq(getTagFromDomain(GEM_DOMAIN))
+        expect((await getTransactionInput(hash)).slice(-8)).to.eq(
+          getTagFromDomain(GEM_DOMAIN).slice(2),
+        )
 
-        const receipt = await transaction.wait()
+        const receipt = await fixture.publicClient.waitForTransactionReceipt({
+          hash,
+        })
 
-        const currentBlockTimestamp = (await fixture.ethers.provider.getBlock(
-          receipt!.blockNumber,
-        ))!.timestamp
+        const currentBlockTimestamp = (
+          await fixture.publicClient.getBlock({
+            blockNumber: receipt.blockNumber,
+          })
+        ).timestamp
 
         await verifyBalancesAfterFulfill({
           ownerToTokenToIdentifierBalances,
           order,
-          fulfillerAddress: await fulfiller.getAddress(),
+          fulfillerAddress: fulfiller,
 
-          fulfillReceipt: receipt!,
+          fulfillReceipt: receipt,
           timeBasedItemParams: {
             startTime,
             endTime,
             currentBlockTimestamp,
             ascendingAmountTimestampBuffer: 0,
           },
-          provider: fixture.ethers.provider,
+          publicClient: fixture.publicClient,
         })
       })
 
@@ -141,7 +149,7 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
         const { seaport, testErc20 } = fixture
 
         // Use ERC20 instead of eth
-        const token = await testErc20.getAddress()
+        const token = testErc20.address
         standardCreateOrderInput = {
           ...standardCreateOrderInput,
           consideration: standardCreateOrderInput.consideration.map(item => ({
@@ -150,11 +158,11 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           })),
         }
 
-        await testErc20.mint(
-          await fulfiller.getAddress(),
+        await testErc20.write.mint([
+          fulfiller,
           (standardCreateOrderInput.consideration[0] as CurrencyItem)
-            .endAmount as string,
-        )
+            .endAmount as bigint,
+        ])
 
         const { executeAllActions } = await seaport.createOrder(
           standardCreateOrderInput,
@@ -164,24 +172,24 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         expect(order.parameters.orderType).eq(OrderType.FULL_OPEN)
 
-        const nextBlockTimestamp = (Number(startTime) + Number(endTime)) / 2
+        const nextBlockTimestamp = (startTime + endTime) / 2n
 
         // Set the next block to be the halfway point between startTime and endTime
-        await fixture.ethers.provider.send("evm_setNextBlockTimestamp", [
-          nextBlockTimestamp,
-        ])
-        await fixture.ethers.provider.send("evm_mine", [])
+        await fixture.testClient.setNextBlockTimestamp({
+          timestamp: nextBlockTimestamp,
+        })
+        await fixture.testClient.mine({ blocks: 1 })
 
         const ownerToTokenToIdentifierBalances =
           await getBalancesForFulfillOrder(
-            fixture.ethers.provider,
+            fixture.publicClient,
             order,
-            await fulfiller.getAddress(),
+            fulfiller,
           )
 
         const { actions } = await seaport.fulfillOrder({
           order,
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
           domain: GEM_DOMAIN,
         })
 
@@ -191,20 +199,19 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         expect(approvalAction).to.deep.equal({
           type: "approval",
-          token: await testErc20.getAddress(),
-          identifierOrCriteria: "0",
+          token: testErc20.address,
+          identifierOrCriteria: 0n,
           itemType: ItemType.ERC20,
           transactionMethods: approvalAction.transactionMethods,
-          operator: await seaport.contract.getAddress(),
+          operator: seaport.seaportAddress,
         })
 
-        await approvalAction.transactionMethods.transact()
+        await fixture.publicClient.waitForTransactionReceipt({
+          hash: await approvalAction.transactionMethods.transact(),
+        })
 
         expect(
-          await testErc20.allowance(
-            await fulfiller.getAddress(),
-            await seaport.contract.getAddress(),
-          ),
+          await testErc20.read.allowance([fulfiller, seaport.seaportAddress]),
         ).to.eq(MAX_INT)
 
         const fulfillAction = actions[1]
@@ -214,29 +221,35 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           transactionMethods: fulfillAction.transactionMethods,
         })
 
-        const transaction = await fulfillAction.transactionMethods.transact()
+        const hash = await fulfillAction.transactionMethods.transact()
 
-        expect(transaction.data.slice(-8)).to.eq(getTagFromDomain(GEM_DOMAIN))
+        expect((await getTransactionInput(hash)).slice(-8)).to.eq(
+          getTagFromDomain(GEM_DOMAIN).slice(2),
+        )
 
-        const receipt = await transaction.wait()
+        const receipt = await fixture.publicClient.waitForTransactionReceipt({
+          hash,
+        })
 
-        const currentBlockTimestamp = (await fixture.ethers.provider.getBlock(
-          receipt!.blockNumber,
-        ))!.timestamp
+        const currentBlockTimestamp = (
+          await fixture.publicClient.getBlock({
+            blockNumber: receipt.blockNumber,
+          })
+        ).timestamp
 
         await verifyBalancesAfterFulfill({
           ownerToTokenToIdentifierBalances,
           order,
-          fulfillerAddress: await fulfiller.getAddress(),
+          fulfillerAddress: fulfiller,
 
-          fulfillReceipt: receipt!,
+          fulfillReceipt: receipt,
           timeBasedItemParams: {
             startTime,
             endTime,
             currentBlockTimestamp,
             ascendingAmountTimestampBuffer: 0,
           },
-          provider: fixture.ethers.provider,
+          publicClient: fixture.publicClient,
         })
       })
     })
@@ -246,14 +259,14 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
         const { testErc721 } = fixture
 
         // Mint 10 ERC1155s to offerer
-        await testErc721.mint(await offerer.getAddress(), nftId)
+        await testErc721.write.mint([offerer, nftId])
 
-        startTime = (await fixture.ethers.provider.getBlock(
-          "latest",
-        ))!.timestamp.toString()
+        startTime = (
+          await fixture.publicClient.getBlock({ blockTag: "latest" })
+        ).timestamp
 
         // Ends one week from the start date
-        endTime = (Number(startTime) + SECONDS_IN_WEEK).toString()
+        endTime = startTime + SECONDS_IN_WEEK
 
         standardCreateOrderInput = {
           startTime,
@@ -262,19 +275,19 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           offer: [
             {
               itemType: ItemType.ERC721,
-              token: await testErc721.getAddress(),
+              token: testErc721.address,
               identifier: nftId,
             },
           ],
           consideration: [
             {
-              amount: parseEther("20").toString(),
-              endAmount: parseEther("10").toString(),
-              recipient: await offerer.getAddress(),
+              amount: parseEther("20"),
+              endAmount: parseEther("10"),
+              recipient: offerer,
             },
           ],
           // 2.5% fee
-          fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+          fees: [{ recipient: zone, basisPoints: 250 }],
         }
       })
 
@@ -291,22 +304,22 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         const ownerToTokenToIdentifierBalances =
           await getBalancesForFulfillOrder(
-            fixture.ethers.provider,
+            fixture.publicClient,
             order,
-            await fulfiller.getAddress(),
+            fulfiller,
           )
 
-        const nextBlockTimestamp = (Number(startTime) + Number(endTime)) / 2
+        const nextBlockTimestamp = (startTime + endTime) / 2n
 
         // Set the next block to be the halfway point between startTime and endTime
-        await fixture.ethers.provider.send("evm_setNextBlockTimestamp", [
-          nextBlockTimestamp,
-        ])
-        await fixture.ethers.provider.send("evm_mine", [])
+        await fixture.testClient.setNextBlockTimestamp({
+          timestamp: nextBlockTimestamp,
+        })
+        await fixture.testClient.mine({ blocks: 1 })
 
         const { actions } = await seaport.fulfillOrder({
           order,
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
           domain: GEM_DOMAIN,
         })
 
@@ -319,29 +332,35 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           transactionMethods: action.transactionMethods,
         })
 
-        const transaction = await action.transactionMethods.transact()
+        const hash = await action.transactionMethods.transact()
 
-        expect(transaction.data.slice(-8)).to.eq(getTagFromDomain(GEM_DOMAIN))
+        expect((await getTransactionInput(hash)).slice(-8)).to.eq(
+          getTagFromDomain(GEM_DOMAIN).slice(2),
+        )
 
-        const receipt = await transaction.wait()
+        const receipt = await fixture.publicClient.waitForTransactionReceipt({
+          hash,
+        })
 
-        const currentBlockTimestamp = (await fixture.ethers.provider.getBlock(
-          receipt!.blockNumber,
-        ))!.timestamp
+        const currentBlockTimestamp = (
+          await fixture.publicClient.getBlock({
+            blockNumber: receipt.blockNumber,
+          })
+        ).timestamp
 
         await verifyBalancesAfterFulfill({
           ownerToTokenToIdentifierBalances,
           order,
-          fulfillerAddress: await fulfiller.getAddress(),
+          fulfillerAddress: fulfiller,
 
-          fulfillReceipt: receipt!,
+          fulfillReceipt: receipt,
           timeBasedItemParams: {
             startTime,
             endTime,
             currentBlockTimestamp,
             ascendingAmountTimestampBuffer: 0,
           },
-          provider: fixture.ethers.provider,
+          publicClient: fixture.publicClient,
         })
       })
 
@@ -349,7 +368,7 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
         const { seaport, testErc20 } = fixture
 
         // Use ERC20 instead of eth
-        const token = await testErc20.getAddress()
+        const token = testErc20.address
         standardCreateOrderInput = {
           ...standardCreateOrderInput,
           consideration: standardCreateOrderInput.consideration.map(item => ({
@@ -358,10 +377,10 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           })),
         }
 
-        await testErc20.mint(
-          await fulfiller.getAddress(),
+        await testErc20.write.mint([
+          fulfiller,
           (standardCreateOrderInput.consideration[0] as CurrencyItem).amount,
-        )
+        ])
 
         const { executeAllActions } = await seaport.createOrder(
           standardCreateOrderInput,
@@ -371,24 +390,24 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         expect(order.parameters.orderType).eq(OrderType.FULL_OPEN)
 
-        const nextBlockTimestamp = (Number(startTime) + Number(endTime)) / 2
+        const nextBlockTimestamp = (startTime + endTime) / 2n
 
         // Set the next block to be the halfway point between startTime and endTime
-        await fixture.ethers.provider.send("evm_setNextBlockTimestamp", [
-          nextBlockTimestamp,
-        ])
-        await fixture.ethers.provider.send("evm_mine", [])
+        await fixture.testClient.setNextBlockTimestamp({
+          timestamp: nextBlockTimestamp,
+        })
+        await fixture.testClient.mine({ blocks: 1 })
 
         const ownerToTokenToIdentifierBalances =
           await getBalancesForFulfillOrder(
-            fixture.ethers.provider,
+            fixture.publicClient,
             order,
-            await fulfiller.getAddress(),
+            fulfiller,
           )
 
         const { actions } = await seaport.fulfillOrder({
           order,
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
           domain: GEM_DOMAIN,
         })
 
@@ -398,20 +417,19 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         expect(approvalAction).to.deep.equal({
           type: "approval",
-          token: await testErc20.getAddress(),
-          identifierOrCriteria: "0",
+          token: testErc20.address,
+          identifierOrCriteria: 0n,
           itemType: ItemType.ERC20,
           transactionMethods: approvalAction.transactionMethods,
-          operator: await seaport.contract.getAddress(),
+          operator: seaport.seaportAddress,
         })
 
-        await approvalAction.transactionMethods.transact()
+        await fixture.publicClient.waitForTransactionReceipt({
+          hash: await approvalAction.transactionMethods.transact(),
+        })
 
         expect(
-          await testErc20.allowance(
-            await fulfiller.getAddress(),
-            await seaport.contract.getAddress(),
-          ),
+          await testErc20.read.allowance([fulfiller, seaport.seaportAddress]),
         ).to.eq(MAX_INT)
 
         const fulfillAction = actions[1]
@@ -421,29 +439,35 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           transactionMethods: fulfillAction.transactionMethods,
         })
 
-        const transaction = await fulfillAction.transactionMethods.transact()
+        const hash = await fulfillAction.transactionMethods.transact()
 
-        expect(transaction.data.slice(-8)).to.eq(getTagFromDomain(GEM_DOMAIN))
+        expect((await getTransactionInput(hash)).slice(-8)).to.eq(
+          getTagFromDomain(GEM_DOMAIN).slice(2),
+        )
 
-        const receipt = await transaction.wait()
+        const receipt = await fixture.publicClient.waitForTransactionReceipt({
+          hash,
+        })
 
-        const currentBlockTimestamp = (await fixture.ethers.provider.getBlock(
-          receipt!.blockNumber,
-        ))!.timestamp
+        const currentBlockTimestamp = (
+          await fixture.publicClient.getBlock({
+            blockNumber: receipt.blockNumber,
+          })
+        ).timestamp
 
         await verifyBalancesAfterFulfill({
           ownerToTokenToIdentifierBalances,
           order,
-          fulfillerAddress: await fulfiller.getAddress(),
+          fulfillerAddress: fulfiller,
 
-          fulfillReceipt: receipt!,
+          fulfillReceipt: receipt,
           timeBasedItemParams: {
             startTime,
             endTime,
             currentBlockTimestamp,
             ascendingAmountTimestampBuffer: 0,
           },
-          provider: fixture.ethers.provider,
+          publicClient: fixture.publicClient,
         })
       })
     })
@@ -455,14 +479,14 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
         const { testErc1155 } = fixture
 
         // Mint 5 ERC1155s to offerer
-        await testErc1155.mint(await offerer.getAddress(), nftId, erc1155Amount)
+        await testErc1155.write.mint([offerer, nftId, erc1155Amount])
 
-        startTime = (await fixture.ethers.provider.getBlock(
-          "latest",
-        ))!.timestamp.toString()
+        startTime = (
+          await fixture.publicClient.getBlock({ blockTag: "latest" })
+        ).timestamp
 
         // Ends one week from the start date
-        endTime = (Number(startTime) + SECONDS_IN_WEEK).toString()
+        endTime = startTime + SECONDS_IN_WEEK
 
         standardCreateOrderInput = {
           startTime,
@@ -471,21 +495,21 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           offer: [
             {
               itemType: ItemType.ERC1155,
-              token: await testErc1155.getAddress(),
-              amount: "1",
-              endAmount: "5",
+              token: testErc1155.address,
+              amount: 1n,
+              endAmount: 5n,
               identifier: nftId,
             },
           ],
           consideration: [
             {
-              amount: parseEther("10").toString(),
-              endAmount: parseEther("20").toString(),
-              recipient: await offerer.getAddress(),
+              amount: parseEther("10"),
+              endAmount: parseEther("20"),
+              recipient: offerer,
             },
           ],
           // 2.5% fee
-          fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+          fees: [{ recipient: zone, basisPoints: 250 }],
         }
       })
 
@@ -502,22 +526,22 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         const ownerToTokenToIdentifierBalances =
           await getBalancesForFulfillOrder(
-            fixture.ethers.provider,
+            fixture.publicClient,
             order,
-            await fulfiller.getAddress(),
+            fulfiller,
           )
 
-        const nextBlockTimestamp = (Number(startTime) + Number(endTime)) / 2
+        const nextBlockTimestamp = (startTime + endTime) / 2n
 
         // Set the next block to be the halfway point between startTime and endTime
-        await fixture.ethers.provider.send("evm_setNextBlockTimestamp", [
-          nextBlockTimestamp,
-        ])
-        await fixture.ethers.provider.send("evm_mine", [])
+        await fixture.testClient.setNextBlockTimestamp({
+          timestamp: nextBlockTimestamp,
+        })
+        await fixture.testClient.mine({ blocks: 1 })
 
         const { actions } = await seaport.fulfillOrder({
           order,
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
           domain: GEM_DOMAIN,
         })
 
@@ -530,36 +554,42 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           transactionMethods: action.transactionMethods,
         })
 
-        const transaction = await action.transactionMethods.transact()
+        const hash = await action.transactionMethods.transact()
 
-        expect(transaction.data.slice(-8)).to.eq(getTagFromDomain(GEM_DOMAIN))
+        expect((await getTransactionInput(hash)).slice(-8)).to.eq(
+          getTagFromDomain(GEM_DOMAIN).slice(2),
+        )
 
-        const receipt = await transaction.wait()
+        const receipt = await fixture.publicClient.waitForTransactionReceipt({
+          hash,
+        })
 
-        const currentBlockTimestamp = (await fixture.ethers.provider.getBlock(
-          receipt!.blockNumber,
-        ))!.timestamp
+        const currentBlockTimestamp = (
+          await fixture.publicClient.getBlock({
+            blockNumber: receipt.blockNumber,
+          })
+        ).timestamp
 
         await verifyBalancesAfterFulfill({
           ownerToTokenToIdentifierBalances,
           order,
-          fulfillerAddress: await fulfiller.getAddress(),
+          fulfillerAddress: fulfiller,
 
-          fulfillReceipt: receipt!,
+          fulfillReceipt: receipt,
           timeBasedItemParams: {
             startTime,
             endTime,
             currentBlockTimestamp,
             ascendingAmountTimestampBuffer: 0,
           },
-          provider: fixture.ethers.provider,
+          publicClient: fixture.publicClient,
         })
 
         // Double check nft balances
         const [offererErc1155Balance, fulfillerErc1155Balance] =
           await Promise.all([
-            testErc1155.balanceOf(await offerer.getAddress(), nftId),
-            testErc1155.balanceOf(await fulfiller.getAddress(), nftId),
+            testErc1155.read.balanceOf([offerer, nftId]),
+            testErc1155.read.balanceOf([fulfiller, nftId]),
           ])
 
         expect(offererErc1155Balance).eq(2n)
@@ -570,7 +600,7 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
         const { seaport, testErc20, testErc1155 } = fixture
 
         // Use ERC20 instead of eth
-        const token = await testErc20.getAddress()
+        const token = testErc20.address
         standardCreateOrderInput = {
           ...standardCreateOrderInput,
           consideration: standardCreateOrderInput.consideration.map(item => ({
@@ -579,11 +609,11 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           })),
         }
 
-        await testErc20.mint(
-          await fulfiller.getAddress(),
+        await testErc20.write.mint([
+          fulfiller,
           (standardCreateOrderInput.consideration[0] as CurrencyItem)
-            .endAmount as string,
-        )
+            .endAmount as bigint,
+        ])
 
         const { executeAllActions } = await seaport.createOrder(
           standardCreateOrderInput,
@@ -593,24 +623,24 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         expect(order.parameters.orderType).eq(OrderType.FULL_OPEN)
 
-        const nextBlockTimestamp = (Number(startTime) + Number(endTime)) / 2
+        const nextBlockTimestamp = (startTime + endTime) / 2n
 
         // Set the next block to be the halfway point between startTime and endTime
-        await fixture.ethers.provider.send("evm_setNextBlockTimestamp", [
-          nextBlockTimestamp,
-        ])
-        await fixture.ethers.provider.send("evm_mine", [])
+        await fixture.testClient.setNextBlockTimestamp({
+          timestamp: nextBlockTimestamp,
+        })
+        await fixture.testClient.mine({ blocks: 1 })
 
         const ownerToTokenToIdentifierBalances =
           await getBalancesForFulfillOrder(
-            fixture.ethers.provider,
+            fixture.publicClient,
             order,
-            await fulfiller.getAddress(),
+            fulfiller,
           )
 
         const { actions } = await seaport.fulfillOrder({
           order,
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
           domain: GEM_DOMAIN,
         })
 
@@ -620,20 +650,19 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         expect(approvalAction).to.deep.equal({
           type: "approval",
-          token: await testErc20.getAddress(),
-          identifierOrCriteria: "0",
+          token: testErc20.address,
+          identifierOrCriteria: 0n,
           itemType: ItemType.ERC20,
           transactionMethods: approvalAction.transactionMethods,
-          operator: await seaport.contract.getAddress(),
+          operator: seaport.seaportAddress,
         })
 
-        await approvalAction.transactionMethods.transact()
+        await fixture.publicClient.waitForTransactionReceipt({
+          hash: await approvalAction.transactionMethods.transact(),
+        })
 
         expect(
-          await testErc20.allowance(
-            await fulfiller.getAddress(),
-            await seaport.contract.getAddress(),
-          ),
+          await testErc20.read.allowance([fulfiller, seaport.seaportAddress]),
         ).to.eq(MAX_INT)
 
         const fulfillAction = actions[1]
@@ -643,36 +672,42 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           transactionMethods: fulfillAction.transactionMethods,
         })
 
-        const transaction = await fulfillAction.transactionMethods.transact()
+        const hash = await fulfillAction.transactionMethods.transact()
 
-        expect(transaction.data.slice(-8)).to.eq(getTagFromDomain(GEM_DOMAIN))
+        expect((await getTransactionInput(hash)).slice(-8)).to.eq(
+          getTagFromDomain(GEM_DOMAIN).slice(2),
+        )
 
-        const receipt = await transaction.wait()
+        const receipt = await fixture.publicClient.waitForTransactionReceipt({
+          hash,
+        })
 
-        const currentBlockTimestamp = (await fixture.ethers.provider.getBlock(
-          receipt!.blockNumber,
-        ))!.timestamp
+        const currentBlockTimestamp = (
+          await fixture.publicClient.getBlock({
+            blockNumber: receipt.blockNumber,
+          })
+        ).timestamp
 
         await verifyBalancesAfterFulfill({
           ownerToTokenToIdentifierBalances,
           order,
-          fulfillerAddress: await fulfiller.getAddress(),
+          fulfillerAddress: fulfiller,
 
-          fulfillReceipt: receipt!,
+          fulfillReceipt: receipt,
           timeBasedItemParams: {
             startTime,
             endTime,
             currentBlockTimestamp,
             ascendingAmountTimestampBuffer: 0,
           },
-          provider: fixture.ethers.provider,
+          publicClient: fixture.publicClient,
         })
 
         // Double check nft balances
         const [offererErc1155Balance, fulfillerErc1155Balance] =
           await Promise.all([
-            testErc1155.balanceOf(await offerer.getAddress(), nftId),
-            testErc1155.balanceOf(await fulfiller.getAddress(), nftId),
+            testErc1155.read.balanceOf([offerer, nftId]),
+            testErc1155.read.balanceOf([fulfiller, nftId]),
           ])
 
         expect(offererErc1155Balance).eq(2n)
@@ -685,14 +720,14 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
         const { testErc1155 } = fixture
 
         // Mint 5 ERC1155s to offerer
-        await testErc1155.mint(await offerer.getAddress(), nftId, erc1155Amount)
+        await testErc1155.write.mint([offerer, nftId, erc1155Amount])
 
-        startTime = (await fixture.ethers.provider.getBlock(
-          "latest",
-        ))!.timestamp.toString()
+        startTime = (
+          await fixture.publicClient.getBlock({ blockTag: "latest" })
+        ).timestamp
 
         // Ends one week from the start date
-        endTime = (Number(startTime) + SECONDS_IN_WEEK).toString()
+        endTime = startTime + SECONDS_IN_WEEK
 
         standardCreateOrderInput = {
           startTime,
@@ -701,21 +736,21 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           offer: [
             {
               itemType: ItemType.ERC1155,
-              token: await testErc1155.getAddress(),
-              amount: "5",
-              endAmount: "1",
+              token: testErc1155.address,
+              amount: 5n,
+              endAmount: 1n,
               identifier: nftId,
             },
           ],
           consideration: [
             {
-              amount: parseEther("20").toString(),
-              endAmount: parseEther("10").toString(),
-              recipient: await offerer.getAddress(),
+              amount: parseEther("20"),
+              endAmount: parseEther("10"),
+              recipient: offerer,
             },
           ],
           // 2.5% fee
-          fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+          fees: [{ recipient: zone, basisPoints: 250 }],
         }
       })
 
@@ -732,22 +767,22 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         const ownerToTokenToIdentifierBalances =
           await getBalancesForFulfillOrder(
-            fixture.ethers.provider,
+            fixture.publicClient,
             order,
-            await fulfiller.getAddress(),
+            fulfiller,
           )
 
-        const nextBlockTimestamp = (Number(startTime) + Number(endTime)) / 2
+        const nextBlockTimestamp = (startTime + endTime) / 2n
 
         // Set the next block to be the halfway point between startTime and endTime
-        await fixture.ethers.provider.send("evm_setNextBlockTimestamp", [
-          nextBlockTimestamp,
-        ])
-        await fixture.ethers.provider.send("evm_mine", [])
+        await fixture.testClient.setNextBlockTimestamp({
+          timestamp: nextBlockTimestamp,
+        })
+        await fixture.testClient.mine({ blocks: 1 })
 
         const { actions } = await seaport.fulfillOrder({
           order,
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
           domain: GEM_DOMAIN,
         })
 
@@ -763,39 +798,45 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
         // Mine the fill one second past the halfway point. Hardhat always
         // advanced the clock per block; anvil can reuse a timestamp, which
         // would fill at exactly halfway and round the descending amount up.
-        await fixture.ethers.provider.send("evm_setNextBlockTimestamp", [
-          nextBlockTimestamp + 1,
-        ])
-        const transaction = await action.transactionMethods.transact()
+        await fixture.testClient.setNextBlockTimestamp({
+          timestamp: nextBlockTimestamp + 1n,
+        })
+        const hash = await action.transactionMethods.transact()
 
-        expect(transaction.data.slice(-8)).to.eq(getTagFromDomain(GEM_DOMAIN))
+        expect((await getTransactionInput(hash)).slice(-8)).to.eq(
+          getTagFromDomain(GEM_DOMAIN).slice(2),
+        )
 
-        const receipt = await transaction.wait()
+        const receipt = await fixture.publicClient.waitForTransactionReceipt({
+          hash,
+        })
 
-        const currentBlockTimestamp = (await fixture.ethers.provider.getBlock(
-          receipt!.blockNumber,
-        ))!.timestamp
+        const currentBlockTimestamp = (
+          await fixture.publicClient.getBlock({
+            blockNumber: receipt.blockNumber,
+          })
+        ).timestamp
 
         await verifyBalancesAfterFulfill({
           ownerToTokenToIdentifierBalances,
           order,
-          fulfillerAddress: await fulfiller.getAddress(),
+          fulfillerAddress: fulfiller,
 
-          fulfillReceipt: receipt!,
+          fulfillReceipt: receipt,
           timeBasedItemParams: {
             startTime,
             endTime,
             currentBlockTimestamp,
             ascendingAmountTimestampBuffer: 0,
           },
-          provider: fixture.ethers.provider,
+          publicClient: fixture.publicClient,
         })
 
         // Double check nft balances
         const [offererErc1155Balance, fulfillerErc1155Balance] =
           await Promise.all([
-            testErc1155.balanceOf(await offerer.getAddress(), nftId),
-            testErc1155.balanceOf(await fulfiller.getAddress(), nftId),
+            testErc1155.read.balanceOf([offerer, nftId]),
+            testErc1155.read.balanceOf([fulfiller, nftId]),
           ])
 
         expect(offererErc1155Balance).eq(3n)
@@ -806,7 +847,7 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
         const { seaport, testErc20, testErc1155 } = fixture
 
         // Use ERC20 instead of eth
-        const token = await testErc20.getAddress()
+        const token = testErc20.address
         standardCreateOrderInput = {
           ...standardCreateOrderInput,
           consideration: standardCreateOrderInput.consideration.map(item => ({
@@ -815,10 +856,10 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
           })),
         }
 
-        await testErc20.mint(
-          await fulfiller.getAddress(),
+        await testErc20.write.mint([
+          fulfiller,
           (standardCreateOrderInput.consideration[0] as CurrencyItem).amount,
-        )
+        ])
 
         const { executeAllActions } = await seaport.createOrder(
           standardCreateOrderInput,
@@ -828,24 +869,24 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         expect(order.parameters.orderType).eq(OrderType.FULL_OPEN)
 
-        const nextBlockTimestamp = (Number(startTime) + Number(endTime)) / 2
+        const nextBlockTimestamp = (startTime + endTime) / 2n
 
         // Set the next block to be the halfway point between startTime and endTime
-        await fixture.ethers.provider.send("evm_setNextBlockTimestamp", [
-          nextBlockTimestamp,
-        ])
-        await fixture.ethers.provider.send("evm_mine", [])
+        await fixture.testClient.setNextBlockTimestamp({
+          timestamp: nextBlockTimestamp,
+        })
+        await fixture.testClient.mine({ blocks: 1 })
 
         const ownerToTokenToIdentifierBalances =
           await getBalancesForFulfillOrder(
-            fixture.ethers.provider,
+            fixture.publicClient,
             order,
-            await fulfiller.getAddress(),
+            fulfiller,
           )
 
         const { actions } = await seaport.fulfillOrder({
           order,
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
           domain: GEM_DOMAIN,
         })
 
@@ -855,20 +896,19 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         expect(approvalAction).to.deep.equal({
           type: "approval",
-          token: await testErc20.getAddress(),
-          identifierOrCriteria: "0",
+          token: testErc20.address,
+          identifierOrCriteria: 0n,
           itemType: ItemType.ERC20,
           transactionMethods: approvalAction.transactionMethods,
-          operator: await seaport.contract.getAddress(),
+          operator: seaport.seaportAddress,
         })
 
-        await approvalAction.transactionMethods.transact()
+        await fixture.publicClient.waitForTransactionReceipt({
+          hash: await approvalAction.transactionMethods.transact(),
+        })
 
         expect(
-          await testErc20.allowance(
-            await fulfiller.getAddress(),
-            await seaport.contract.getAddress(),
-          ),
+          await testErc20.read.allowance([fulfiller, seaport.seaportAddress]),
         ).to.eq(MAX_INT)
 
         const fulfillAction = actions[1]
@@ -880,41 +920,52 @@ describeWithFixture("As a user I want to create a dutch auction", fixture => {
 
         // Mine the fill after the halfway point, as in the ETH case above. The
         // approval may already have used halfway + 1.
-        const latest = await fixture.ethers.provider.getBlock("latest")
-        await fixture.ethers.provider.send("evm_setNextBlockTimestamp", [
-          Math.max(nextBlockTimestamp, latest!.timestamp) + 1,
-        ])
+        const latest = await fixture.publicClient.getBlock({
+          blockTag: "latest",
+        })
+        await fixture.testClient.setNextBlockTimestamp({
+          timestamp:
+            (nextBlockTimestamp > latest.timestamp
+              ? nextBlockTimestamp
+              : latest.timestamp) + 1n,
+        })
 
-        const transaction = await fulfillAction.transactionMethods.transact()
+        const hash = await fulfillAction.transactionMethods.transact()
 
-        expect(transaction.data.slice(-8)).to.eq(getTagFromDomain(GEM_DOMAIN))
+        expect((await getTransactionInput(hash)).slice(-8)).to.eq(
+          getTagFromDomain(GEM_DOMAIN).slice(2),
+        )
 
-        const receipt = await transaction.wait()
+        const receipt = await fixture.publicClient.waitForTransactionReceipt({
+          hash,
+        })
 
-        const currentBlockTimestamp = (await fixture.ethers.provider.getBlock(
-          receipt!.blockNumber,
-        ))!.timestamp
+        const currentBlockTimestamp = (
+          await fixture.publicClient.getBlock({
+            blockNumber: receipt.blockNumber,
+          })
+        ).timestamp
 
         await verifyBalancesAfterFulfill({
           ownerToTokenToIdentifierBalances,
           order,
-          fulfillerAddress: await fulfiller.getAddress(),
+          fulfillerAddress: fulfiller,
 
-          fulfillReceipt: receipt!,
+          fulfillReceipt: receipt,
           timeBasedItemParams: {
             startTime,
             endTime,
             currentBlockTimestamp,
             ascendingAmountTimestampBuffer: 0,
           },
-          provider: fixture.ethers.provider,
+          publicClient: fixture.publicClient,
         })
 
         // Double check nft balances
         const [offererErc1155Balance, fulfillerErc1155Balance] =
           await Promise.all([
-            testErc1155.balanceOf(await offerer.getAddress(), nftId),
-            testErc1155.balanceOf(await fulfiller.getAddress(), nftId),
+            testErc1155.read.balanceOf([offerer, nftId]),
+            testErc1155.read.balanceOf([fulfiller, nftId]),
           ])
 
         expect(offererErc1155Balance).eq(3n)

@@ -1,6 +1,5 @@
 import { expect } from "chai"
-import type { JsonRpcSigner } from "ethers"
-import { parseEther } from "ethers"
+import { type Address, parseEther } from "viem"
 import { ItemType, MAX_INT } from "../src/constants"
 import type {
   CreateOrderInput,
@@ -17,20 +16,20 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user I want to buy now or accept an offer for orders with criteria based items",
   fixture => {
-    let offerer: JsonRpcSigner
-    let zone: JsonRpcSigner
-    let fulfiller: JsonRpcSigner
+    let offerer: Address
+    let zone: Address
+    let fulfiller: Address
 
     let standardCreateOrderInput: CreateOrderInput
 
-    const nftId = "1"
-    const nftId2 = "2"
-    const nftId3 = "3"
-    const erc1155Amount = "3"
+    const nftId = 1n
+    const nftId2 = 2n
+    const nftId3 = 3n
+    const erc1155Amount = 3n
 
     beforeEach(async () => {
-      const { ethers } = fixture
-      ;[offerer, zone, fulfiller] = await ethers.getSigners()
+      const { accounts } = fixture
+      ;[offerer, zone, fulfiller] = accounts
     })
 
     describe("A criteria based ERC721 is to be transferred", () => {
@@ -39,25 +38,25 @@ describeWithFixture(
           beforeEach(async () => {
             const { testErc721 } = fixture
 
-            await testErc721.mint(await offerer.getAddress(), nftId)
+            await testErc721.write.mint([offerer, nftId])
 
             standardCreateOrderInput = {
-              startTime: "0",
+              startTime: 0n,
               offer: [
                 {
                   itemType: ItemType.ERC721,
-                  token: await testErc721.getAddress(),
+                  token: testErc721.address,
                   identifiers: [],
                 },
               ],
               consideration: [
                 {
-                  amount: parseEther("10").toString(),
-                  recipient: await offerer.getAddress(),
+                  amount: parseEther("10"),
+                  recipient: offerer,
                 },
               ],
               // 2.5% fee
-              fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+              fees: [{ recipient: zone, basisPoints: 250 }],
             }
           })
 
@@ -72,15 +71,15 @@ describeWithFixture(
 
             const ownerToTokenToIdentifierBalances =
               await getBalancesForFulfillOrder(
-                fixture.ethers.provider,
+                fixture.publicClient,
                 order,
-                await fulfiller.getAddress(),
+                fulfiller,
               )
 
             const { actions } = await seaport.fulfillOrder({
               order,
               offerCriteria: [{ identifier: nftId, proof: [] }],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(actions.length).to.eq(1)
@@ -92,28 +91,31 @@ describeWithFixture(
               transactionMethods: action.transactionMethods,
             })
 
-            const transaction = await action.transactionMethods.transact()
+            const hash = await action.transactionMethods.transact()
 
-            const receipt = await transaction.wait()
+            const receipt =
+              await fixture.publicClient.waitForTransactionReceipt({
+                hash,
+              })
 
             await verifyBalancesAfterFulfill({
               ownerToTokenToIdentifierBalances,
               order,
-              fulfillerAddress: await fulfiller.getAddress(),
-              fulfillReceipt: receipt!,
-              provider: fixture.ethers.provider,
+              fulfillerAddress: fulfiller,
+              fulfillReceipt: receipt,
+              publicClient: fixture.publicClient,
             })
 
-            const ownerOfErc721 = await testErc721.ownerOf(nftId)
+            const ownerOfErc721 = await testErc721.read.ownerOf([nftId])
 
-            expect(ownerOfErc721).to.eq(await fulfiller.getAddress())
+            expect(ownerOfErc721).to.eq(fulfiller)
           })
 
           it("ERC721 <=> ERC20", async () => {
             const { seaport, testErc20, testErc721 } = fixture
 
             // Use ERC20 instead of eth
-            const token = await testErc20.getAddress()
+            const token = testErc20.address
             standardCreateOrderInput = {
               ...standardCreateOrderInput,
               consideration: standardCreateOrderInput.consideration.map(
@@ -124,11 +126,11 @@ describeWithFixture(
               ),
             }
 
-            await testErc20.mint(
-              await fulfiller.getAddress(),
+            await testErc20.write.mint([
+              fulfiller,
               (standardCreateOrderInput.consideration[0] as CurrencyItem)
                 .amount,
-            )
+            ])
 
             const { executeAllActions } = await seaport.createOrder(
               standardCreateOrderInput,
@@ -142,15 +144,15 @@ describeWithFixture(
 
             const ownerToTokenToIdentifierBalances =
               await getBalancesForFulfillOrder(
-                fixture.ethers.provider,
+                fixture.publicClient,
                 order,
-                await fulfiller.getAddress(),
+                fulfiller,
               )
 
             const { actions } = await seaport.fulfillOrder({
               order,
               offerCriteria: [{ identifier: nftId, proof: [] }],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(actions.length).to.eq(2)
@@ -159,20 +161,22 @@ describeWithFixture(
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
-              token: await testErc20.getAddress(),
-              identifierOrCriteria: "0",
+              token: testErc20.address,
+              identifierOrCriteria: 0n,
               itemType: ItemType.ERC20,
               transactionMethods: approvalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await approvalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await approvalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc20.allowance(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc20.read.allowance([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.eq(MAX_INT)
 
             const fulfillAction = actions[1]
@@ -182,23 +186,25 @@ describeWithFixture(
               transactionMethods: fulfillAction.transactionMethods,
             })
 
-            const transaction =
-              await fulfillAction.transactionMethods.transact()
+            const hash = await fulfillAction.transactionMethods.transact()
 
-            const receipt = await transaction.wait()
+            const receipt =
+              await fixture.publicClient.waitForTransactionReceipt({
+                hash,
+              })
 
             await verifyBalancesAfterFulfill({
               ownerToTokenToIdentifierBalances,
               order,
               orderStatus,
-              fulfillerAddress: await fulfiller.getAddress(),
-              fulfillReceipt: receipt!,
-              provider: fixture.ethers.provider,
+              fulfillerAddress: fulfiller,
+              fulfillReceipt: receipt,
+              publicClient: fixture.publicClient,
             })
 
-            const ownerOfErc721 = await testErc721.ownerOf(nftId)
+            const ownerOfErc721 = await testErc721.read.ownerOf([nftId])
 
-            expect(ownerOfErc721).to.eq(await fulfiller.getAddress())
+            expect(ownerOfErc721).to.eq(fulfiller)
           })
         })
 
@@ -206,33 +212,30 @@ describeWithFixture(
           beforeEach(async () => {
             const { testErc721, testErc20 } = fixture
 
-            await testErc721.mint(await fulfiller.getAddress(), nftId)
-            await testErc721.mint(await fulfiller.getAddress(), nftId2)
-            await testErc20.mint(
-              await offerer.getAddress(),
-              parseEther("10").toString(),
-            )
+            await testErc721.write.mint([fulfiller, nftId])
+            await testErc721.write.mint([fulfiller, nftId2])
+            await testErc20.write.mint([offerer, parseEther("10")])
 
             standardCreateOrderInput = {
-              startTime: "0",
+              startTime: 0n,
               allowPartialFills: true,
 
               offer: [
                 {
-                  amount: parseEther("10").toString(),
-                  token: await testErc20.getAddress(),
+                  amount: parseEther("10"),
+                  token: testErc20.address,
                 },
               ],
               consideration: [
                 {
                   itemType: ItemType.ERC721,
-                  token: await testErc721.getAddress(),
+                  token: testErc721.address,
                   identifiers: [],
-                  recipient: await offerer.getAddress(),
+                  recipient: offerer,
                 },
               ],
               // 2.5% fee
-              fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+              fees: [{ recipient: zone, basisPoints: 250 }],
             }
           })
 
@@ -241,43 +244,45 @@ describeWithFixture(
 
             const { executeAllActions } = await seaport.createOrder(
               standardCreateOrderInput,
-              await offerer.getAddress(),
+              { account: offerer },
             )
 
             const order = await executeAllActions()
 
             const ownerToTokenToIdentifierBalances =
               await getBalancesForFulfillOrder(
-                fixture.ethers.provider,
+                fixture.publicClient,
                 order,
-                await fulfiller.getAddress(),
+                fulfiller,
               )
 
             const { actions } = await seaport.fulfillOrder({
               order,
 
               considerationCriteria: [{ identifier: nftId, proof: [] }],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             const approvalAction = actions[0]
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
-              token: await testErc721.getAddress(),
+              token: testErc721.address,
               identifierOrCriteria: nftId,
               itemType: ItemType.ERC721_WITH_CRITERIA,
               transactionMethods: approvalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await approvalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await approvalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc721.isApprovedForAll(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc721.read.isApprovedForAll([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.be.true
 
             // We also need to approve ERC-20 as we send that out as fees..
@@ -285,20 +290,22 @@ describeWithFixture(
 
             expect(secondApprovalAction).to.deep.equal({
               type: "approval",
-              token: await testErc20.getAddress(),
-              identifierOrCriteria: "0",
+              token: testErc20.address,
+              identifierOrCriteria: 0n,
               itemType: ItemType.ERC20,
               transactionMethods: secondApprovalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await secondApprovalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await secondApprovalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc20.allowance(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc20.read.allowance([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.eq(MAX_INT)
 
             const fulfillAction = actions[2]
@@ -308,39 +315,38 @@ describeWithFixture(
               transactionMethods: fulfillAction.transactionMethods,
             })
 
-            const transaction =
-              await fulfillAction.transactionMethods.transact()
+            const hash = await fulfillAction.transactionMethods.transact()
 
-            const receipt = await transaction.wait()
+            const receipt =
+              await fixture.publicClient.waitForTransactionReceipt({
+                hash,
+              })
 
             await verifyBalancesAfterFulfill({
               ownerToTokenToIdentifierBalances,
               order,
-              fulfillerAddress: await fulfiller.getAddress(),
-              fulfillReceipt: receipt!,
-              provider: fixture.ethers.provider,
+              fulfillerAddress: fulfiller,
+              fulfillReceipt: receipt,
+              publicClient: fixture.publicClient,
             })
 
-            const ownerOfErc721 = await testErc721.ownerOf(nftId)
+            const ownerOfErc721 = await testErc721.read.ownerOf([nftId])
 
-            expect(ownerOfErc721).to.eq(await offerer.getAddress())
+            expect(ownerOfErc721).to.eq(offerer)
           })
 
           it("ERC20 <=> ERC721 (multiple orders)", async () => {
             const { seaport, testErc721, testErc20 } = fixture
 
             // Give offerer enough ERC20 to fulfill both orders
-            await testErc20.mint(
-              await offerer.getAddress(),
-              parseEther("10").toString(),
-            )
+            await testErc20.write.mint([offerer, parseEther("10")])
 
             // Create two collection based offers
             const orders: OrderWithCounter[] = []
             for (let i = 0; i < 2; i++) {
               const { executeAllActions } = await seaport.createOrder(
                 standardCreateOrderInput,
-                await offerer.getAddress(),
+                { account: offerer },
               )
 
               const order = await executeAllActions()
@@ -349,8 +355,8 @@ describeWithFixture(
 
             const [initialFulfillerErc20Balance, initialZoneErc20Balance] =
               await Promise.all([
-                testErc20.balanceOf(await fulfiller.getAddress()),
-                testErc20.balanceOf(await zone.getAddress()),
+                testErc20.read.balanceOf([fulfiller]),
+                testErc20.read.balanceOf([zone]),
               ])
 
             const fulfillmentNftIds = [nftId, nftId2]
@@ -361,27 +367,29 @@ describeWithFixture(
                   { identifier: fulfillmentNftIds[i], proof: [] },
                 ],
               })),
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             const approvalAction = actions[0]
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
-              token: await testErc721.getAddress(),
+              token: testErc721.address,
               identifierOrCriteria: nftId,
               itemType: ItemType.ERC721_WITH_CRITERIA,
               transactionMethods: approvalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await approvalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await approvalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc721.isApprovedForAll(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc721.read.isApprovedForAll([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.be.true
 
             // We also need to approve ERC-20 as we send that out as fees..
@@ -389,20 +397,22 @@ describeWithFixture(
 
             expect(secondApprovalAction).to.deep.equal({
               type: "approval",
-              token: await testErc20.getAddress(),
-              identifierOrCriteria: "0",
+              token: testErc20.address,
+              identifierOrCriteria: 0n,
               itemType: ItemType.ERC20,
               transactionMethods: secondApprovalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await secondApprovalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await secondApprovalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc20.allowance(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc20.read.allowance([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.eq(MAX_INT)
 
             const fulfillAction = actions[2]
@@ -412,17 +422,19 @@ describeWithFixture(
               transactionMethods: fulfillAction.transactionMethods,
             })
 
-            const transaction =
-              await fulfillAction.transactionMethods.transact()
+            const hash = await fulfillAction.transactionMethods.transact()
 
-            const receipt = await transaction.wait()
+            const receipt =
+              await fixture.publicClient.waitForTransactionReceipt({
+                hash,
+              })
 
-            expect(receipt!.status).to.eq(1)
+            expect(receipt.status).to.eq("success")
 
             const [finalFulfillerErc20Balance, finalZoneErc20Balance] =
               await Promise.all([
-                testErc20.balanceOf(await fulfiller.getAddress()),
-                testErc20.balanceOf(await zone.getAddress()),
+                testErc20.read.balanceOf([fulfiller]),
+                testErc20.read.balanceOf([zone]),
               ])
             expect(finalFulfillerErc20Balance).to.eq(
               initialFulfillerErc20Balance +
@@ -434,12 +446,12 @@ describeWithFixture(
             )
 
             const [ownerOfNftId1, ownerOfNftId2] = await Promise.all([
-              testErc721.ownerOf(nftId),
-              testErc721.ownerOf(nftId2),
+              testErc721.read.ownerOf([nftId]),
+              testErc721.read.ownerOf([nftId2]),
             ])
 
-            expect(ownerOfNftId1).to.eq(await offerer.getAddress())
-            expect(ownerOfNftId2).to.eq(await offerer.getAddress())
+            expect(ownerOfNftId1).to.eq(offerer)
+            expect(ownerOfNftId2).to.eq(offerer)
           })
         })
       })
@@ -449,33 +461,33 @@ describeWithFixture(
           beforeEach(async () => {
             const { testErc721 } = fixture
 
-            await testErc721.mint(await offerer.getAddress(), nftId)
-            await testErc721.mint(await offerer.getAddress(), nftId2)
-            await testErc721.mint(await offerer.getAddress(), nftId3)
+            await testErc721.write.mint([offerer, nftId])
+            await testErc721.write.mint([offerer, nftId2])
+            await testErc721.write.mint([offerer, nftId3])
 
             standardCreateOrderInput = {
-              startTime: "0",
+              startTime: 0n,
               offer: [
                 {
                   itemType: ItemType.ERC721,
-                  token: await testErc721.getAddress(),
+                  token: testErc721.address,
                   // The offerer is willing to sell either token ID 1 or 3, but not 2
                   identifiers: [nftId, nftId3],
                 },
               ],
               consideration: [
                 {
-                  amount: parseEther("10").toString(),
-                  recipient: await offerer.getAddress(),
+                  amount: parseEther("10"),
+                  recipient: offerer,
                 },
               ],
               // 2.5% fee
-              fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+              fees: [{ recipient: zone, basisPoints: 250 }],
             }
           })
 
           it("ERC721 <=> ETH", async () => {
-            const { seaport, seaportContract, testErc721 } = fixture
+            const { seaport, testErc721 } = fixture
 
             const { executeAllActions } = await seaport.createOrder(
               standardCreateOrderInput,
@@ -491,7 +503,7 @@ describeWithFixture(
                   proof: new MerkleTree([nftId2]).getProof(nftId2),
                 },
               ],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(revertedActions.length).to.eq(1)
@@ -506,13 +518,13 @@ describeWithFixture(
             // Nft with ID 2 was not in the initial set of valid identifiers
             await expect(
               revertedFulfill.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError(seaportContract, "InvalidProof")
+            ).to.be.revertedWithCustomError("InvalidProof")
 
             const ownerToTokenToIdentifierBalances =
               await getBalancesForFulfillOrder(
-                fixture.ethers.provider,
+                fixture.publicClient,
                 order,
-                await fulfiller.getAddress(),
+                fulfiller,
               )
 
             const { actions } = await seaport.fulfillOrder({
@@ -524,7 +536,7 @@ describeWithFixture(
                   proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
                 },
               ],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(actions.length).to.eq(1)
@@ -536,30 +548,33 @@ describeWithFixture(
               transactionMethods: action.transactionMethods,
             })
 
-            const transaction = await action.transactionMethods.transact()
+            const hash = await action.transactionMethods.transact()
 
-            const receipt = await transaction.wait()
+            const receipt =
+              await fixture.publicClient.waitForTransactionReceipt({
+                hash,
+              })
 
             await verifyBalancesAfterFulfill({
               ownerToTokenToIdentifierBalances,
               order,
-              fulfillerAddress: await fulfiller.getAddress(),
-              fulfillReceipt: receipt!,
-              provider: fixture.ethers.provider,
+              fulfillerAddress: fulfiller,
+              fulfillReceipt: receipt,
+              publicClient: fixture.publicClient,
             })
 
-            const ownerOfErc721 = await testErc721.ownerOf(nftId3)
+            const ownerOfErc721 = await testErc721.read.ownerOf([nftId3])
 
-            expect(ownerOfErc721).to.eq(await fulfiller.getAddress())
+            expect(ownerOfErc721).to.eq(fulfiller)
           })
 
           it("ERC721 <=> ETH (custom merkle root)", async () => {
-            const { seaport, seaportContract, testErc721 } = fixture
+            const { seaport, testErc721 } = fixture
 
             standardCreateOrderInput.offer = [
               {
                 itemType: ItemType.ERC721,
-                token: await testErc721.getAddress(),
+                token: testErc721.address,
                 // The offerer is willing to sell either token ID 1 or 3, but not 2
                 criteria: new MerkleTree([nftId, nftId3]).getRoot(),
               },
@@ -579,7 +594,7 @@ describeWithFixture(
                   proof: new MerkleTree([nftId2]).getProof(nftId2),
                 },
               ],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(revertedActions.length).to.eq(1)
@@ -594,13 +609,13 @@ describeWithFixture(
             // Nft with ID 2 was not in the initial set of valid identifiers
             await expect(
               revertedFulfill.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError(seaportContract, "InvalidProof")
+            ).to.be.revertedWithCustomError("InvalidProof")
 
             const ownerToTokenToIdentifierBalances =
               await getBalancesForFulfillOrder(
-                fixture.ethers.provider,
+                fixture.publicClient,
                 order,
-                await fulfiller.getAddress(),
+                fulfiller,
               )
 
             const { actions } = await seaport.fulfillOrder({
@@ -612,7 +627,7 @@ describeWithFixture(
                   proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
                 },
               ],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(actions.length).to.eq(1)
@@ -624,28 +639,31 @@ describeWithFixture(
               transactionMethods: action.transactionMethods,
             })
 
-            const transaction = await action.transactionMethods.transact()
+            const hash = await action.transactionMethods.transact()
 
-            const receipt = await transaction.wait()
+            const receipt =
+              await fixture.publicClient.waitForTransactionReceipt({
+                hash,
+              })
 
             await verifyBalancesAfterFulfill({
               ownerToTokenToIdentifierBalances,
               order,
-              fulfillerAddress: await fulfiller.getAddress(),
-              fulfillReceipt: receipt!,
-              provider: fixture.ethers.provider,
+              fulfillerAddress: fulfiller,
+              fulfillReceipt: receipt,
+              publicClient: fixture.publicClient,
             })
 
-            const ownerOfErc721 = await testErc721.ownerOf(nftId3)
+            const ownerOfErc721 = await testErc721.read.ownerOf([nftId3])
 
-            expect(ownerOfErc721).to.eq(await fulfiller.getAddress())
+            expect(ownerOfErc721).to.eq(fulfiller)
           })
 
           it("ERC721 <=> ERC20", async () => {
-            const { seaport, seaportContract, testErc20, testErc721 } = fixture
+            const { seaport, testErc20, testErc721 } = fixture
 
             // Use ERC20 instead of eth
-            const token = await testErc20.getAddress()
+            const token = testErc20.address
             standardCreateOrderInput = {
               ...standardCreateOrderInput,
               consideration: standardCreateOrderInput.consideration.map(
@@ -656,11 +674,11 @@ describeWithFixture(
               ),
             }
 
-            await testErc20.mint(
-              await fulfiller.getAddress(),
+            await testErc20.write.mint([
+              fulfiller,
               (standardCreateOrderInput.consideration[0] as CurrencyItem)
                 .amount,
-            )
+            ])
 
             const { executeAllActions } = await seaport.createOrder(
               standardCreateOrderInput,
@@ -670,9 +688,9 @@ describeWithFixture(
 
             const ownerToTokenToIdentifierBalances =
               await getBalancesForFulfillOrder(
-                fixture.ethers.provider,
+                fixture.publicClient,
                 order,
-                await fulfiller.getAddress(),
+                fulfiller,
               )
 
             const { actions: revertedActions } = await seaport.fulfillOrder({
@@ -684,7 +702,7 @@ describeWithFixture(
                   proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
                 },
               ],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(revertedActions.length).to.eq(2)
@@ -693,20 +711,22 @@ describeWithFixture(
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
-              token: await testErc20.getAddress(),
-              identifierOrCriteria: "0",
+              token: testErc20.address,
+              identifierOrCriteria: 0n,
               itemType: ItemType.ERC20,
               transactionMethods: approvalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await approvalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await approvalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc20.allowance(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc20.read.allowance([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.eq(MAX_INT)
 
             const revertedFulfill = revertedActions[1]
@@ -718,7 +738,7 @@ describeWithFixture(
 
             await expect(
               revertedFulfill.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError(seaportContract, "InvalidProof")
+            ).to.be.revertedWithCustomError("InvalidProof")
 
             const { actions } = await seaport.fulfillOrder({
               order,
@@ -730,7 +750,7 @@ describeWithFixture(
                 },
               ],
 
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(actions.length).to.eq(1)
@@ -742,21 +762,24 @@ describeWithFixture(
               transactionMethods: action.transactionMethods,
             })
 
-            const transaction = await action.transactionMethods.transact()
+            const hash = await action.transactionMethods.transact()
 
-            const receipt = await transaction.wait()
+            const receipt =
+              await fixture.publicClient.waitForTransactionReceipt({
+                hash,
+              })
 
             await verifyBalancesAfterFulfill({
               ownerToTokenToIdentifierBalances,
               order,
-              fulfillerAddress: await fulfiller.getAddress(),
-              fulfillReceipt: receipt!,
-              provider: fixture.ethers.provider,
+              fulfillerAddress: fulfiller,
+              fulfillReceipt: receipt,
+              publicClient: fixture.publicClient,
             })
 
-            const ownerOfErc721 = await testErc721.ownerOf(nftId3)
+            const ownerOfErc721 = await testErc721.read.ownerOf([nftId3])
 
-            expect(ownerOfErc721).to.eq(await fulfiller.getAddress())
+            expect(ownerOfErc721).to.eq(fulfiller)
           })
         })
 
@@ -764,52 +787,49 @@ describeWithFixture(
           beforeEach(async () => {
             const { testErc721, testErc20 } = fixture
 
-            await testErc721.mint(await fulfiller.getAddress(), nftId)
-            await testErc721.mint(await fulfiller.getAddress(), nftId2)
-            await testErc721.mint(await fulfiller.getAddress(), nftId3)
-            await testErc20.mint(
-              await offerer.getAddress(),
-              parseEther("10").toString(),
-            )
+            await testErc721.write.mint([fulfiller, nftId])
+            await testErc721.write.mint([fulfiller, nftId2])
+            await testErc721.write.mint([fulfiller, nftId3])
+            await testErc20.write.mint([offerer, parseEther("10")])
 
             standardCreateOrderInput = {
-              startTime: "0",
+              startTime: 0n,
               allowPartialFills: true,
 
               offer: [
                 {
-                  amount: parseEther("10").toString(),
-                  token: await testErc20.getAddress(),
+                  amount: parseEther("10"),
+                  token: testErc20.address,
                 },
               ],
               consideration: [
                 {
                   itemType: ItemType.ERC721,
-                  token: await testErc721.getAddress(),
+                  token: testErc721.address,
                   identifiers: [nftId, nftId3],
-                  recipient: await offerer.getAddress(),
+                  recipient: offerer,
                 },
               ],
               // 2.5% fee
-              fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+              fees: [{ recipient: zone, basisPoints: 250 }],
             }
           })
 
           it("ERC20 <=> ERC721", async () => {
-            const { seaport, seaportContract, testErc721, testErc20 } = fixture
+            const { seaport, testErc721, testErc20 } = fixture
 
             const { executeAllActions } = await seaport.createOrder(
               standardCreateOrderInput,
-              await offerer.getAddress(),
+              { account: offerer },
             )
 
             const order = await executeAllActions()
 
             const ownerToTokenToIdentifierBalances =
               await getBalancesForFulfillOrder(
-                fixture.ethers.provider,
+                fixture.publicClient,
                 order,
-                await fulfiller.getAddress(),
+                fulfiller,
               )
 
             const { actions: revertedActions } = await seaport.fulfillOrder({
@@ -820,27 +840,29 @@ describeWithFixture(
                   proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
                 },
               ],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             const approvalAction = revertedActions[0]
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
-              token: await testErc721.getAddress(),
+              token: testErc721.address,
               identifierOrCriteria: nftId2,
               itemType: ItemType.ERC721_WITH_CRITERIA,
               transactionMethods: approvalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await approvalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await approvalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc721.isApprovedForAll(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc721.read.isApprovedForAll([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.be.true
 
             // We also need to approve ERC-20 as we send that out as fees..
@@ -848,20 +870,22 @@ describeWithFixture(
 
             expect(secondApprovalAction).to.deep.equal({
               type: "approval",
-              token: await testErc20.getAddress(),
-              identifierOrCriteria: "0",
+              token: testErc20.address,
+              identifierOrCriteria: 0n,
               itemType: ItemType.ERC20,
               transactionMethods: secondApprovalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await secondApprovalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await secondApprovalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc20.allowance(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc20.read.allowance([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.eq(MAX_INT)
 
             const revertedFulfillAction = revertedActions[2]
@@ -873,7 +897,7 @@ describeWithFixture(
 
             await expect(
               revertedFulfillAction.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError(seaportContract, "InvalidProof")
+            ).to.be.revertedWithCustomError("InvalidProof")
 
             const { actions } = await seaport.fulfillOrder({
               order,
@@ -885,27 +909,29 @@ describeWithFixture(
                 },
               ],
 
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             const fulfillAction = actions[0]
 
-            const transaction =
-              await fulfillAction.transactionMethods.transact()
+            const hash = await fulfillAction.transactionMethods.transact()
 
-            const receipt = await transaction.wait()
+            const receipt =
+              await fixture.publicClient.waitForTransactionReceipt({
+                hash,
+              })
 
             await verifyBalancesAfterFulfill({
               ownerToTokenToIdentifierBalances,
               order,
-              fulfillerAddress: await fulfiller.getAddress(),
-              fulfillReceipt: receipt!,
-              provider: fixture.ethers.provider,
+              fulfillerAddress: fulfiller,
+              fulfillReceipt: receipt,
+              publicClient: fixture.publicClient,
             })
 
-            const ownerOfErc721 = await testErc721.ownerOf(nftId3)
+            const ownerOfErc721 = await testErc721.read.ownerOf([nftId3])
 
-            expect(ownerOfErc721).to.eq(await offerer.getAddress())
+            expect(ownerOfErc721).to.eq(offerer)
           })
         })
       })
@@ -917,30 +943,26 @@ describeWithFixture(
           beforeEach(async () => {
             const { testErc1155 } = fixture
 
-            await testErc1155.mint(
-              await offerer.getAddress(),
-              nftId,
-              erc1155Amount,
-            )
+            await testErc1155.write.mint([offerer, nftId, erc1155Amount])
 
             standardCreateOrderInput = {
-              startTime: "0",
+              startTime: 0n,
               offer: [
                 {
                   itemType: ItemType.ERC1155,
-                  token: await testErc1155.getAddress(),
+                  token: testErc1155.address,
                   amount: erc1155Amount,
                   identifiers: [],
                 },
               ],
               consideration: [
                 {
-                  amount: parseEther("10").toString(),
-                  recipient: await offerer.getAddress(),
+                  amount: parseEther("10"),
+                  recipient: offerer,
                 },
               ],
               // 2.5% fee
-              fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+              fees: [{ recipient: zone, basisPoints: 250 }],
             }
           })
 
@@ -956,7 +978,7 @@ describeWithFixture(
             const { actions } = await seaport.fulfillOrder({
               order,
               offerCriteria: [{ identifier: nftId, proof: [] }],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(actions.length).to.eq(1)
@@ -968,12 +990,14 @@ describeWithFixture(
               transactionMethods: action.transactionMethods,
             })
 
-            await action.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await action.transactionMethods.transact(),
+            })
 
-            const balanceOfErc1155 = await testErc1155.balanceOf(
-              await fulfiller.getAddress(),
+            const balanceOfErc1155 = await testErc1155.read.balanceOf([
+              fulfiller,
               nftId,
-            )
+            ])
 
             expect(balanceOfErc1155).to.eq(erc1155Amount)
           })
@@ -982,7 +1006,7 @@ describeWithFixture(
             const { seaport, testErc20, testErc1155 } = fixture
 
             // Use ERC20 instead of eth
-            const token = await testErc20.getAddress()
+            const token = testErc20.address
             standardCreateOrderInput = {
               ...standardCreateOrderInput,
               consideration: standardCreateOrderInput.consideration.map(
@@ -993,11 +1017,11 @@ describeWithFixture(
               ),
             }
 
-            await testErc20.mint(
-              await fulfiller.getAddress(),
+            await testErc20.write.mint([
+              fulfiller,
               (standardCreateOrderInput.consideration[0] as CurrencyItem)
                 .amount,
-            )
+            ])
 
             const { executeAllActions } = await seaport.createOrder(
               standardCreateOrderInput,
@@ -1008,7 +1032,7 @@ describeWithFixture(
             const { actions } = await seaport.fulfillOrder({
               order,
               offerCriteria: [{ identifier: nftId, proof: [] }],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(actions.length).to.eq(2)
@@ -1017,20 +1041,22 @@ describeWithFixture(
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
-              token: await testErc20.getAddress(),
-              identifierOrCriteria: "0",
+              token: testErc20.address,
+              identifierOrCriteria: 0n,
               itemType: ItemType.ERC20,
               transactionMethods: approvalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await approvalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await approvalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc20.allowance(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc20.read.allowance([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.eq(MAX_INT)
 
             const fulfillAction = actions[1]
@@ -1040,12 +1066,14 @@ describeWithFixture(
               transactionMethods: fulfillAction.transactionMethods,
             })
 
-            await fulfillAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await fulfillAction.transactionMethods.transact(),
+            })
 
-            const balanceOfErc1155 = await testErc1155.balanceOf(
-              await fulfiller.getAddress(),
+            const balanceOfErc1155 = await testErc1155.read.balanceOf([
+              fulfiller,
               nftId,
-            )
+            ])
 
             expect(balanceOfErc1155).to.eq(erc1155Amount)
           })
@@ -1055,37 +1083,30 @@ describeWithFixture(
           beforeEach(async () => {
             const { testErc1155, testErc20 } = fixture
 
-            await testErc1155.mint(
-              await fulfiller.getAddress(),
-              nftId,
-              erc1155Amount,
-            )
-            await testErc20.mint(
-              await offerer.getAddress(),
-              parseEther("10").toString(),
-            )
+            await testErc1155.write.mint([fulfiller, nftId, erc1155Amount])
+            await testErc20.write.mint([offerer, parseEther("10")])
 
             standardCreateOrderInput = {
-              startTime: "0",
+              startTime: 0n,
               allowPartialFills: true,
 
               offer: [
                 {
-                  amount: parseEther("10").toString(),
-                  token: await testErc20.getAddress(),
+                  amount: parseEther("10"),
+                  token: testErc20.address,
                 },
               ],
               consideration: [
                 {
                   itemType: ItemType.ERC1155,
                   amount: erc1155Amount,
-                  token: await testErc1155.getAddress(),
+                  token: testErc1155.address,
                   identifiers: [],
-                  recipient: await offerer.getAddress(),
+                  recipient: offerer,
                 },
               ],
               // 2.5% fee
-              fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+              fees: [{ recipient: zone, basisPoints: 250 }],
             }
           })
 
@@ -1094,7 +1115,7 @@ describeWithFixture(
 
             const { executeAllActions } = await seaport.createOrder(
               standardCreateOrderInput,
-              await offerer.getAddress(),
+              { account: offerer },
             )
 
             const order = await executeAllActions()
@@ -1103,27 +1124,29 @@ describeWithFixture(
               order,
 
               considerationCriteria: [{ identifier: nftId, proof: [] }],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             const approvalAction = actions[0]
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
-              token: await testErc1155.getAddress(),
+              token: testErc1155.address,
               identifierOrCriteria: nftId,
               itemType: ItemType.ERC1155_WITH_CRITERIA,
               transactionMethods: approvalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await approvalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await approvalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc1155.isApprovedForAll(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc1155.read.isApprovedForAll([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.be.true
 
             // We also need to approve ERC-20 as we send that out as fees..
@@ -1131,20 +1154,22 @@ describeWithFixture(
 
             expect(secondApprovalAction).to.deep.equal({
               type: "approval",
-              token: await testErc20.getAddress(),
-              identifierOrCriteria: "0",
+              token: testErc20.address,
+              identifierOrCriteria: 0n,
               itemType: ItemType.ERC20,
               transactionMethods: secondApprovalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await secondApprovalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await secondApprovalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc20.allowance(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc20.read.allowance([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.eq(MAX_INT)
 
             const fulfillAction = actions[2]
@@ -1154,12 +1179,14 @@ describeWithFixture(
               transactionMethods: fulfillAction.transactionMethods,
             })
 
-            await fulfillAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await fulfillAction.transactionMethods.transact(),
+            })
 
-            const balanceOfErc1155 = await testErc1155.balanceOf(
-              await offerer.getAddress(),
+            const balanceOfErc1155 = await testErc1155.read.balanceOf([
+              offerer,
               nftId,
-            )
+            ])
 
             expect(balanceOfErc1155).to.eq(erc1155Amount)
           })
@@ -1171,28 +1198,16 @@ describeWithFixture(
           beforeEach(async () => {
             const { testErc1155 } = fixture
 
-            await testErc1155.mint(
-              await offerer.getAddress(),
-              nftId,
-              erc1155Amount,
-            )
-            await testErc1155.mint(
-              await offerer.getAddress(),
-              nftId2,
-              erc1155Amount,
-            )
-            await testErc1155.mint(
-              await offerer.getAddress(),
-              nftId3,
-              erc1155Amount,
-            )
+            await testErc1155.write.mint([offerer, nftId, erc1155Amount])
+            await testErc1155.write.mint([offerer, nftId2, erc1155Amount])
+            await testErc1155.write.mint([offerer, nftId3, erc1155Amount])
 
             standardCreateOrderInput = {
-              startTime: "0",
+              startTime: 0n,
               offer: [
                 {
                   itemType: ItemType.ERC1155,
-                  token: await testErc1155.getAddress(),
+                  token: testErc1155.address,
                   // The offerer is willing to sell either token ID 1 or 3, but not 2
                   identifiers: [nftId, nftId3],
                   amount: erc1155Amount,
@@ -1200,17 +1215,17 @@ describeWithFixture(
               ],
               consideration: [
                 {
-                  amount: parseEther("10").toString(),
-                  recipient: await offerer.getAddress(),
+                  amount: parseEther("10"),
+                  recipient: offerer,
                 },
               ],
               // 2.5% fee
-              fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+              fees: [{ recipient: zone, basisPoints: 250 }],
             }
           })
 
           it("ERC1155 <=> ETH", async () => {
-            const { seaport, seaportContract, testErc1155 } = fixture
+            const { seaport, testErc1155 } = fixture
 
             const { executeAllActions } = await seaport.createOrder(
               standardCreateOrderInput,
@@ -1226,7 +1241,7 @@ describeWithFixture(
                   proof: new MerkleTree([nftId2]).getProof(nftId2),
                 },
               ],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(revertedActions.length).to.eq(1)
@@ -1241,7 +1256,7 @@ describeWithFixture(
             // Nft with ID 2 was not in the initial set of valid identifiers
             await expect(
               revertedFulfill.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError(seaportContract, "InvalidProof")
+            ).to.be.revertedWithCustomError("InvalidProof")
 
             const { actions } = await seaport.fulfillOrder({
               order,
@@ -1252,7 +1267,7 @@ describeWithFixture(
                   proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
                 },
               ],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(actions.length).to.eq(1)
@@ -1264,21 +1279,23 @@ describeWithFixture(
               transactionMethods: action.transactionMethods,
             })
 
-            await action.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await action.transactionMethods.transact(),
+            })
 
-            const balanceOfErc1155 = await testErc1155.balanceOf(
-              await fulfiller.getAddress(),
+            const balanceOfErc1155 = await testErc1155.read.balanceOf([
+              fulfiller,
               nftId3,
-            )
+            ])
 
             expect(balanceOfErc1155).to.eq(erc1155Amount)
           })
 
           it("ERC1155 <=> ERC20", async () => {
-            const { seaport, seaportContract, testErc20, testErc1155 } = fixture
+            const { seaport, testErc20, testErc1155 } = fixture
 
             // Use ERC20 instead of eth
-            const token = await testErc20.getAddress()
+            const token = testErc20.address
             standardCreateOrderInput = {
               ...standardCreateOrderInput,
               consideration: standardCreateOrderInput.consideration.map(
@@ -1289,11 +1306,11 @@ describeWithFixture(
               ),
             }
 
-            await testErc20.mint(
-              await fulfiller.getAddress(),
+            await testErc20.write.mint([
+              fulfiller,
               (standardCreateOrderInput.consideration[0] as CurrencyItem)
                 .amount,
-            )
+            ])
 
             const { executeAllActions } = await seaport.createOrder(
               standardCreateOrderInput,
@@ -1310,7 +1327,7 @@ describeWithFixture(
                   proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
                 },
               ],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(revertedActions.length).to.eq(2)
@@ -1319,20 +1336,22 @@ describeWithFixture(
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
-              token: await testErc20.getAddress(),
-              identifierOrCriteria: "0",
+              token: testErc20.address,
+              identifierOrCriteria: 0n,
               itemType: ItemType.ERC20,
               transactionMethods: approvalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await approvalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await approvalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc20.allowance(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc20.read.allowance([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.eq(MAX_INT)
 
             const revertedFulfill = revertedActions[1]
@@ -1344,7 +1363,7 @@ describeWithFixture(
 
             await expect(
               revertedFulfill.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError(seaportContract, "InvalidProof")
+            ).to.be.revertedWithCustomError("InvalidProof")
 
             const { actions } = await seaport.fulfillOrder({
               order,
@@ -1356,7 +1375,7 @@ describeWithFixture(
                 },
               ],
 
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(actions.length).to.eq(1)
@@ -1368,21 +1387,23 @@ describeWithFixture(
               transactionMethods: action.transactionMethods,
             })
 
-            await action.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await action.transactionMethods.transact(),
+            })
 
-            const balanceOfErc1155 = await testErc1155.balanceOf(
-              await fulfiller.getAddress(),
+            const balanceOfErc1155 = await testErc1155.read.balanceOf([
+              fulfiller,
               nftId3,
-            )
+            ])
 
             expect(balanceOfErc1155).to.eq(erc1155Amount)
           })
 
           it("ERC1155 <=> ERC20 (custom merkle root)", async () => {
-            const { seaport, seaportContract, testErc20, testErc1155 } = fixture
+            const { seaport, testErc20, testErc1155 } = fixture
 
             // Use ERC20 instead of eth
-            const token = await testErc20.getAddress()
+            const token = testErc20.address
             standardCreateOrderInput = {
               ...standardCreateOrderInput,
               consideration: standardCreateOrderInput.consideration.map(
@@ -1394,7 +1415,7 @@ describeWithFixture(
               offer: [
                 {
                   itemType: ItemType.ERC1155,
-                  token: await testErc1155.getAddress(),
+                  token: testErc1155.address,
                   // The offerer is willing to sell either token ID 1 or 3, but not 2
                   criteria: new MerkleTree([nftId, nftId3]).getRoot(),
                   amount: erc1155Amount,
@@ -1402,11 +1423,11 @@ describeWithFixture(
               ],
             }
 
-            await testErc20.mint(
-              await fulfiller.getAddress(),
+            await testErc20.write.mint([
+              fulfiller,
               (standardCreateOrderInput.consideration[0] as CurrencyItem)
                 .amount,
-            )
+            ])
 
             const { executeAllActions } = await seaport.createOrder(
               standardCreateOrderInput,
@@ -1423,7 +1444,7 @@ describeWithFixture(
                   proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
                 },
               ],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(revertedActions.length).to.eq(2)
@@ -1432,20 +1453,22 @@ describeWithFixture(
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
-              token: await testErc20.getAddress(),
-              identifierOrCriteria: "0",
+              token: testErc20.address,
+              identifierOrCriteria: 0n,
               itemType: ItemType.ERC20,
               transactionMethods: approvalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await approvalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await approvalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc20.allowance(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc20.read.allowance([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.eq(MAX_INT)
 
             const revertedFulfill = revertedActions[1]
@@ -1457,7 +1480,7 @@ describeWithFixture(
 
             await expect(
               revertedFulfill.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError(seaportContract, "InvalidProof")
+            ).to.be.revertedWithCustomError("InvalidProof")
 
             const { actions } = await seaport.fulfillOrder({
               order,
@@ -1469,7 +1492,7 @@ describeWithFixture(
                 },
               ],
 
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             expect(actions.length).to.eq(1)
@@ -1481,12 +1504,14 @@ describeWithFixture(
               transactionMethods: action.transactionMethods,
             })
 
-            await action.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await action.transactionMethods.transact(),
+            })
 
-            const balanceOfErc1155 = await testErc1155.balanceOf(
-              await fulfiller.getAddress(),
+            const balanceOfErc1155 = await testErc1155.read.balanceOf([
+              fulfiller,
               nftId3,
-            )
+            ])
 
             expect(balanceOfErc1155).to.eq(erc1155Amount)
           })
@@ -1496,56 +1521,41 @@ describeWithFixture(
           beforeEach(async () => {
             const { testErc1155, testErc20 } = fixture
 
-            await testErc1155.mint(
-              await fulfiller.getAddress(),
-              nftId,
-              erc1155Amount,
-            )
-            await testErc1155.mint(
-              await fulfiller.getAddress(),
-              nftId2,
-              erc1155Amount,
-            )
-            await testErc1155.mint(
-              await fulfiller.getAddress(),
-              nftId3,
-              erc1155Amount,
-            )
-            await testErc20.mint(
-              await offerer.getAddress(),
-              parseEther("10").toString(),
-            )
+            await testErc1155.write.mint([fulfiller, nftId, erc1155Amount])
+            await testErc1155.write.mint([fulfiller, nftId2, erc1155Amount])
+            await testErc1155.write.mint([fulfiller, nftId3, erc1155Amount])
+            await testErc20.write.mint([offerer, parseEther("10")])
 
             standardCreateOrderInput = {
-              startTime: "0",
+              startTime: 0n,
               allowPartialFills: true,
 
               offer: [
                 {
-                  amount: parseEther("10").toString(),
-                  token: await testErc20.getAddress(),
+                  amount: parseEther("10"),
+                  token: testErc20.address,
                 },
               ],
               consideration: [
                 {
                   itemType: ItemType.ERC1155,
-                  token: await testErc1155.getAddress(),
+                  token: testErc1155.address,
                   identifiers: [nftId, nftId3],
-                  recipient: await offerer.getAddress(),
+                  recipient: offerer,
                   amount: erc1155Amount,
                 },
               ],
               // 2.5% fee
-              fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+              fees: [{ recipient: zone, basisPoints: 250 }],
             }
           })
 
           it("ERC20 <=> ERC1155", async () => {
-            const { seaport, seaportContract, testErc1155, testErc20 } = fixture
+            const { seaport, testErc1155, testErc20 } = fixture
 
             const { executeAllActions } = await seaport.createOrder(
               standardCreateOrderInput,
-              await offerer.getAddress(),
+              { account: offerer },
             )
 
             const order = await executeAllActions()
@@ -1558,27 +1568,29 @@ describeWithFixture(
                   proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
                 },
               ],
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             const approvalAction = revertedActions[0]
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
-              token: await testErc1155.getAddress(),
+              token: testErc1155.address,
               identifierOrCriteria: nftId2,
               itemType: ItemType.ERC1155_WITH_CRITERIA,
               transactionMethods: approvalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await approvalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await approvalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc1155.isApprovedForAll(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc1155.read.isApprovedForAll([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.be.true
 
             // We also need to approve ERC-20 as we send that out as fees..
@@ -1586,20 +1598,22 @@ describeWithFixture(
 
             expect(secondApprovalAction).to.deep.equal({
               type: "approval",
-              token: await testErc20.getAddress(),
-              identifierOrCriteria: "0",
+              token: testErc20.address,
+              identifierOrCriteria: 0n,
               itemType: ItemType.ERC20,
               transactionMethods: secondApprovalAction.transactionMethods,
-              operator: await seaport.contract.getAddress(),
+              operator: seaport.seaportAddress,
             })
 
-            await secondApprovalAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await secondApprovalAction.transactionMethods.transact(),
+            })
 
             expect(
-              await testErc20.allowance(
-                await fulfiller.getAddress(),
-                await seaport.contract.getAddress(),
-              ),
+              await testErc20.read.allowance([
+                fulfiller,
+                seaport.seaportAddress,
+              ]),
             ).to.eq(MAX_INT)
 
             const revertedFulfillAction = revertedActions[2]
@@ -1611,7 +1625,7 @@ describeWithFixture(
 
             await expect(
               revertedFulfillAction.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError(seaportContract, "InvalidProof")
+            ).to.be.revertedWithCustomError("InvalidProof")
 
             const { actions } = await seaport.fulfillOrder({
               order,
@@ -1623,17 +1637,19 @@ describeWithFixture(
                 },
               ],
 
-              accountAddress: await fulfiller.getAddress(),
+              account: fulfiller,
             })
 
             const fulfillAction = actions[0]
 
-            await fulfillAction.transactionMethods.transact()
+            await fixture.publicClient.waitForTransactionReceipt({
+              hash: await fulfillAction.transactionMethods.transact(),
+            })
 
-            const balanceOfErc1155 = await testErc1155.balanceOf(
-              await offerer.getAddress(),
+            const balanceOfErc1155 = await testErc1155.read.balanceOf([
+              offerer,
               nftId3,
-            )
+            ])
 
             expect(balanceOfErc1155).to.eq(erc1155Amount)
           })
@@ -1646,32 +1662,28 @@ describeWithFixture(
         beforeEach(async () => {
           const { testErc721, testErc1155 } = fixture
 
-          await testErc721.mint(await offerer.getAddress(), nftId)
-          await testErc1155.mint(
-            await fulfiller.getAddress(),
-            nftId2,
-            erc1155Amount,
-          )
+          await testErc721.write.mint([offerer, nftId])
+          await testErc1155.write.mint([fulfiller, nftId2, erc1155Amount])
 
           standardCreateOrderInput = {
-            startTime: "0",
+            startTime: 0n,
             offer: [
               {
                 itemType: ItemType.ERC721,
-                token: await testErc721.getAddress(),
+                token: testErc721.address,
                 identifiers: [],
               },
             ],
             consideration: [
               {
                 itemType: ItemType.ERC1155,
-                token: await testErc1155.getAddress(),
+                token: testErc1155.address,
                 amount: erc1155Amount,
                 identifiers: [],
               },
             ],
             // 2.5% fee
-            fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+            fees: [{ recipient: zone, basisPoints: 250 }],
           }
         })
 
@@ -1688,7 +1700,7 @@ describeWithFixture(
             order,
             offerCriteria: [{ identifier: nftId, proof: [] }],
             considerationCriteria: [{ identifier: nftId2, proof: [] }],
-            accountAddress: await fulfiller.getAddress(),
+            account: fulfiller,
           })
 
           expect(actions.length).to.eq(2)
@@ -1697,14 +1709,16 @@ describeWithFixture(
 
           expect(approvalAction).to.deep.equal({
             type: "approval",
-            token: await testErc1155.getAddress(),
+            token: testErc1155.address,
             identifierOrCriteria: nftId2,
             itemType: ItemType.ERC1155_WITH_CRITERIA,
             transactionMethods: approvalAction.transactionMethods,
-            operator: await seaport.contract.getAddress(),
+            operator: seaport.seaportAddress,
           })
 
-          await approvalAction.transactionMethods.transact()
+          await fixture.publicClient.waitForTransactionReceipt({
+            hash: await approvalAction.transactionMethods.transact(),
+          })
 
           const fulfillAction = actions[1]
 
@@ -1713,18 +1727,20 @@ describeWithFixture(
             transactionMethods: fulfillAction.transactionMethods,
           })
 
-          await fulfillAction.transactionMethods.transact()
+          await fixture.publicClient.waitForTransactionReceipt({
+            hash: await fulfillAction.transactionMethods.transact(),
+          })
 
-          const balanceOfErc1155 = await testErc1155.balanceOf(
-            await offerer.getAddress(),
+          const balanceOfErc1155 = await testErc1155.read.balanceOf([
+            offerer,
             nftId2,
-          )
+          ])
 
           expect(balanceOfErc1155).to.eq(erc1155Amount)
 
-          const ownerOfErc721 = await testErc721.ownerOf(nftId)
+          const ownerOfErc721 = await testErc721.read.ownerOf([nftId])
 
-          expect(ownerOfErc721).to.eq(await fulfiller.getAddress())
+          expect(ownerOfErc721).to.eq(fulfiller)
         })
       })
 
@@ -1732,31 +1748,19 @@ describeWithFixture(
         beforeEach(async () => {
           const { testErc721, testErc1155 } = fixture
 
-          await testErc721.mint(await fulfiller.getAddress(), nftId)
-          await testErc721.mint(await fulfiller.getAddress(), nftId2)
-          await testErc721.mint(await fulfiller.getAddress(), nftId3)
-          await testErc1155.mint(
-            await offerer.getAddress(),
-            nftId,
-            erc1155Amount,
-          )
-          await testErc1155.mint(
-            await offerer.getAddress(),
-            nftId2,
-            erc1155Amount,
-          )
-          await testErc1155.mint(
-            await offerer.getAddress(),
-            nftId3,
-            erc1155Amount,
-          )
+          await testErc721.write.mint([fulfiller, nftId])
+          await testErc721.write.mint([fulfiller, nftId2])
+          await testErc721.write.mint([fulfiller, nftId3])
+          await testErc1155.write.mint([offerer, nftId, erc1155Amount])
+          await testErc1155.write.mint([offerer, nftId2, erc1155Amount])
+          await testErc1155.write.mint([offerer, nftId3, erc1155Amount])
 
           standardCreateOrderInput = {
-            startTime: "0",
+            startTime: 0n,
             offer: [
               {
                 itemType: ItemType.ERC1155,
-                token: await testErc1155.getAddress(),
+                token: testErc1155.address,
                 identifiers: [nftId, nftId3],
                 amount: erc1155Amount,
               },
@@ -1764,17 +1768,17 @@ describeWithFixture(
             consideration: [
               {
                 itemType: ItemType.ERC721,
-                token: await testErc721.getAddress(),
+                token: testErc721.address,
                 identifiers: [nftId2, nftId3],
               },
             ],
             // 2.5% fee
-            fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+            fees: [{ recipient: zone, basisPoints: 250 }],
           }
         })
 
         it("ERC1155 <=> ERC721", async () => {
-          const { seaport, seaportContract, testErc721, testErc1155 } = fixture
+          const { seaport, testErc721, testErc1155 } = fixture
 
           const { executeAllActions } = await seaport.createOrder(
             standardCreateOrderInput,
@@ -1796,7 +1800,7 @@ describeWithFixture(
                 proof: new MerkleTree([nftId2, nftId3]).getProof(nftId2),
               },
             ],
-            accountAddress: await fulfiller.getAddress(),
+            account: fulfiller,
           })
 
           expect(revertedActions.length).to.eq(2)
@@ -1805,14 +1809,16 @@ describeWithFixture(
 
           expect(approvalAction).to.deep.equal({
             type: "approval",
-            token: await testErc721.getAddress(),
+            token: testErc721.address,
             identifierOrCriteria: nftId2,
             itemType: ItemType.ERC721_WITH_CRITERIA,
             transactionMethods: approvalAction.transactionMethods,
-            operator: await seaport.contract.getAddress(),
+            operator: seaport.seaportAddress,
           })
 
-          await approvalAction.transactionMethods.transact()
+          await fixture.publicClient.waitForTransactionReceipt({
+            hash: await approvalAction.transactionMethods.transact(),
+          })
 
           const revertedFulfill = revertedActions[1]
 
@@ -1824,7 +1830,7 @@ describeWithFixture(
           // Nft with ID 2 was not in the initial set of valid identifiers in the offer
           await expect(
             revertedFulfill.transactionMethods.transact(),
-          ).to.be.revertedWithCustomError(seaportContract, "InvalidProof")
+          ).to.be.revertedWithCustomError("InvalidProof")
 
           const { actions } = await seaport.fulfillOrder({
             order,
@@ -1840,7 +1846,7 @@ describeWithFixture(
                 proof: new MerkleTree([nftId2, nftId3]).getProof(nftId2),
               },
             ],
-            accountAddress: await fulfiller.getAddress(),
+            account: fulfiller,
           })
 
           expect(actions.length).to.eq(1)
@@ -1852,18 +1858,20 @@ describeWithFixture(
             transactionMethods: action.transactionMethods,
           })
 
-          await action.transactionMethods.transact()
+          await fixture.publicClient.waitForTransactionReceipt({
+            hash: await action.transactionMethods.transact(),
+          })
 
-          const balanceOfErc1155 = await testErc1155.balanceOf(
-            await fulfiller.getAddress(),
+          const balanceOfErc1155 = await testErc1155.read.balanceOf([
+            fulfiller,
             nftId,
-          )
+          ])
 
           expect(balanceOfErc1155).to.eq(erc1155Amount)
 
-          const ownerOfErc721 = await testErc721.ownerOf(nftId2)
+          const ownerOfErc721 = await testErc721.read.ownerOf([nftId2])
 
-          expect(ownerOfErc721).to.eq(await offerer.getAddress())
+          expect(ownerOfErc721).to.eq(offerer)
         })
       })
     })

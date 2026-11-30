@@ -1,13 +1,11 @@
 import { expect } from "chai"
 import {
-  type BigNumberish,
-  type Provider,
+  type Address,
   parseEther,
   type TransactionReceipt,
-  toBeHex,
-  ZeroAddress,
-} from "ethers"
-import type { Item, Order, OrderStatus } from "../../src/types"
+  zeroAddress,
+} from "viem"
+import type { Item, Order, OrderStatus, SeaportConfig } from "../../src/types"
 import { balanceOf } from "../../src/utils/balance"
 import {
   getPresentItemAmount,
@@ -17,73 +15,61 @@ import {
   mapOrderAmountsFromFilledStatus,
   mapOrderAmountsFromUnitsToFill,
 } from "../../src/utils/order"
+import type { TestChain } from "./chain"
+
+type PublicClient = SeaportConfig["publicClient"]
+
+/** Balances keyed by lowercased owner, lowercased token, then decimal identifier. */
+export type BalanceSnapshot = Record<
+  string,
+  Record<string, Record<string, { balance: bigint; item: Item }>>
+>
+
+const key = (address: string) => address.toLowerCase()
 
 export const setBalance = async (
-  provider: Provider,
-  address: string,
-  amountEth = toBeHex(parseEther("10000")).replace("0x0", "0x"),
+  { testClient }: Pick<TestChain, "testClient">,
+  address: Address,
+  amountEth = "10000",
 ) => {
-  await (provider as any).send("anvil_setBalance", [
-    address,
-    toBeHex(parseEther(amountEth)).replace("0x0", "0x"),
-  ])
+  await testClient.setBalance({ address, value: parseEther(amountEth) })
 }
 
 export const getBalancesForFulfillOrder = async (
-  provider: Provider,
+  publicClient: PublicClient,
   order: Order,
-  fulfillerAddress: string,
-) => {
+  fulfillerAddress: Address,
+): Promise<BalanceSnapshot> => {
   const { offer, consideration, offerer } = order.parameters
 
-  const relevantAddresses = Array.from(
-    new Set([
-      offerer,
-      fulfillerAddress,
-      ...consideration.map(item => item.recipient),
-    ]),
-  )
+  const relevantAddresses = [
+    ...new Map(
+      [
+        offerer,
+        fulfillerAddress,
+        ...consideration.map(item => item.recipient),
+      ].map(address => [key(address), address] as const),
+    ).values(),
+  ]
 
-  const ownerToTokenToIdentifierBalances: Record<
-    string,
-    Record<string, Record<string, { balance: bigint; item: Item }>>
-  > = {}
-
-  relevantAddresses.forEach(address => {
-    ownerToTokenToIdentifierBalances[address] = {}
-  })
-
-  // Just prepopulate all the keys so we can do an async map
-  for (const item of [...offer, ...consideration]) {
-    for (const address of relevantAddresses) {
-      ownerToTokenToIdentifierBalances[address] = {
-        ...ownerToTokenToIdentifierBalances[address],
-        [item.token]: {
-          [item.identifierOrCriteria]: {
-            item,
-            balance: 0n,
-          },
-        },
-      }
-    }
+  const snapshot: BalanceSnapshot = {}
+  for (const address of relevantAddresses) {
+    snapshot[key(address)] = {}
   }
 
   await Promise.all(
-    [...offer, ...consideration].map(item =>
-      Promise.all([
-        ...relevantAddresses.map(async address => {
-          ownerToTokenToIdentifierBalances[address][item.token][
-            item.identifierOrCriteria
-          ] = {
-            item,
-            balance: await balanceOf(address, item, provider),
-          }
-        }),
-      ]),
+    [...offer, ...consideration].flatMap(item =>
+      relevantAddresses.map(async address => {
+        const balance = await balanceOf(address, item, publicClient)
+        snapshot[key(address)][key(item.token)] = {
+          ...snapshot[key(address)][key(item.token)],
+          [item.identifierOrCriteria.toString()]: { item, balance },
+        }
+      }),
     ),
   )
 
-  return ownerToTokenToIdentifierBalances
+  return snapshot
 }
 
 export const verifyBalancesAfterFulfill = async ({
@@ -94,37 +80,38 @@ export const verifyBalancesAfterFulfill = async ({
   fulfillReceipt,
   fulfillerAddress,
   timeBasedItemParams,
-  provider,
+  publicClient,
 }: {
-  ownerToTokenToIdentifierBalances: Record<
-    string,
-    Record<string, Record<string, { balance: bigint; item: Item }>>
-  >
+  ownerToTokenToIdentifierBalances: BalanceSnapshot
   order: Order
   orderStatus?: OrderStatus
-  unitsToFill?: BigNumberish
+  unitsToFill?: bigint
   fulfillReceipt: TransactionReceipt
-  fulfillerAddress: string
+  fulfillerAddress: Address
   timeBasedItemParams?: TimeBasedItemParams
-  provider: Provider
+  publicClient: PublicClient
 }) => {
   const totalFilled = orderStatus?.totalFilled ?? 0n
   const totalSize = orderStatus?.totalSize ?? 0n
 
   const orderWithAdjustedFills = unitsToFill
-    ? mapOrderAmountsFromUnitsToFill(order, {
-        unitsToFill,
-        totalSize,
-      })
-    : mapOrderAmountsFromFilledStatus(order, {
-        totalFilled,
-        totalSize,
-      })
+    ? mapOrderAmountsFromUnitsToFill(order, { unitsToFill, totalSize })
+    : mapOrderAmountsFromFilledStatus(order, { totalFilled, totalSize })
 
   const { offer, consideration, offerer } = orderWithAdjustedFills.parameters
 
+  const adjust = (owner: Address, item: Item, delta: bigint) => {
+    const entry =
+      ownerToTokenToIdentifierBalances[key(owner)][key(item.token)][
+        item.identifierOrCriteria.toString()
+      ]
+    ownerToTokenToIdentifierBalances[key(owner)][key(item.token)][
+      item.identifierOrCriteria.toString()
+    ] = { item, balance: entry.balance + delta }
+  }
+
   // Offer items are depleted
-  offer.forEach(item => {
+  for (const item of offer) {
     const exchangedAmount = getPresentItemAmount({
       startAmount: item.startAmount,
       endAmount: item.endAmount,
@@ -132,29 +119,11 @@ export const verifyBalancesAfterFulfill = async ({
         ? { ...timeBasedItemParams, isConsiderationItem: false }
         : undefined,
     })
+    adjust(offerer, item, -exchangedAmount)
+    adjust(fulfillerAddress, item, exchangedAmount)
+  }
 
-    ownerToTokenToIdentifierBalances[offerer][item.token][
-      item.identifierOrCriteria
-    ] = {
-      item,
-      balance:
-        ownerToTokenToIdentifierBalances[offerer][item.token][
-          item.identifierOrCriteria
-        ].balance - exchangedAmount,
-    }
-
-    ownerToTokenToIdentifierBalances[fulfillerAddress][item.token][
-      item.identifierOrCriteria
-    ] = {
-      item,
-      balance:
-        ownerToTokenToIdentifierBalances[fulfillerAddress][item.token][
-          item.identifierOrCriteria
-        ].balance + exchangedAmount,
-    }
-  })
-
-  consideration.forEach(item => {
+  for (const item of consideration) {
     const exchangedAmount = getPresentItemAmount({
       startAmount: item.startAmount,
       endAmount: item.endAmount,
@@ -162,55 +131,36 @@ export const verifyBalancesAfterFulfill = async ({
         ? { ...timeBasedItemParams, isConsiderationItem: true }
         : undefined,
     })
-
-    ownerToTokenToIdentifierBalances[fulfillerAddress][item.token][
-      item.identifierOrCriteria
-    ] = {
-      item,
-      balance:
-        ownerToTokenToIdentifierBalances[fulfillerAddress][item.token][
-          item.identifierOrCriteria
-        ].balance - exchangedAmount,
-    }
-
-    ownerToTokenToIdentifierBalances[item.recipient][item.token][
-      item.identifierOrCriteria
-    ] = {
-      item,
-      balance:
-        ownerToTokenToIdentifierBalances[item.recipient][item.token][
-          item.identifierOrCriteria
-        ].balance + exchangedAmount,
-    }
-  })
-
-  // Take into account gas costs
-  if (ownerToTokenToIdentifierBalances[fulfillerAddress][ZeroAddress]) {
-    ownerToTokenToIdentifierBalances[fulfillerAddress][ZeroAddress][0] = {
-      ...ownerToTokenToIdentifierBalances[fulfillerAddress][ZeroAddress][0],
-      balance:
-        ownerToTokenToIdentifierBalances[fulfillerAddress][ZeroAddress][0]
-          .balance -
-        fulfillReceipt.gasUsed * fulfillReceipt.gasPrice,
-    }
+    adjust(fulfillerAddress, item, -exchangedAmount)
+    adjust(item.recipient, item, exchangedAmount)
   }
 
-  await Promise.all([
-    ...Object.entries(ownerToTokenToIdentifierBalances).map(
-      ([owner, tokenToIdentifierBalances]) =>
-        Promise.all([
-          ...Object.values(tokenToIdentifierBalances).map(identifierToBalance =>
-            Promise.all([
-              ...Object.values(identifierToBalance).map(
-                async ({ balance, item }) => {
-                  const actualBalance = await balanceOf(owner, item, provider)
+  // Take into account gas costs
+  const native =
+    ownerToTokenToIdentifierBalances[key(fulfillerAddress)][zeroAddress]?.["0"]
+  if (native) {
+    ownerToTokenToIdentifierBalances[key(fulfillerAddress)][zeroAddress]["0"] =
+      {
+        ...native,
+        balance:
+          native.balance -
+          fulfillReceipt.gasUsed * fulfillReceipt.effectiveGasPrice,
+      }
+  }
 
-                  expect(balance).equal(actualBalance)
-                },
-              ),
-            ]),
-          ),
-        ]),
+  await Promise.all(
+    Object.entries(ownerToTokenToIdentifierBalances).flatMap(
+      ([owner, tokenToIdentifierBalances]) =>
+        Object.values(tokenToIdentifierBalances).flatMap(identifierToBalance =>
+          Object.values(identifierToBalance).map(async ({ balance, item }) => {
+            const actualBalance = await balanceOf(
+              owner as Address,
+              item,
+              publicClient,
+            )
+            expect(balance).equal(actualBalance)
+          }),
+        ),
     ),
-  ])
+  )
 }

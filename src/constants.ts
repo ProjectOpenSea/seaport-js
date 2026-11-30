@@ -1,19 +1,19 @@
-import { ethers } from "ethers"
+import { type Address, type Hex, maxUint256, zeroAddress, zeroHash } from "viem"
 
 export const SEAPORT_CONTRACT_NAME = "Seaport"
 
 export const SEAPORT_CONTRACT_VERSION_V1_6 = "1.6"
 
-export const CROSS_CHAIN_SEAPORT_V1_6_ADDRESS =
+export const CROSS_CHAIN_SEAPORT_V1_6_ADDRESS: Address =
   "0x0000000000000068F116a894984e2DB1123eB395"
 
-export const CROSS_CHAIN_SEAPORT_V1_5_ADDRESS =
+export const CROSS_CHAIN_SEAPORT_V1_5_ADDRESS: Address =
   "0x00000000000000ADc04C56Bf30aC9d3c0aAF14dC"
 
-export const OPENSEA_CONDUIT_KEY =
+export const OPENSEA_CONDUIT_KEY: Hex =
   "0x0000007b02230091a7ed01230072f7006a004d60a8d4e71d599b8104250f0000"
 
-export const OPENSEA_CONDUIT_ADDRESS =
+export const OPENSEA_CONDUIT_ADDRESS: Address =
   "0x1e0049783f008a0085193e00003d00cd54003c71"
 
 export const EIP_712_ORDER_TYPE = {
@@ -45,39 +45,20 @@ export const EIP_712_ORDER_TYPE = {
     { name: "endAmount", type: "uint256" },
     { name: "recipient", type: "address" },
   ],
-}
+} as const
 
-export const EIP_712_BULK_ORDER_TYPE = {
-  BulkOrder: [{ name: "tree", type: "OrderComponents[2][2][2][2][2][2][2]" }],
-  OrderComponents: [
-    { name: "offerer", type: "address" },
-    { name: "zone", type: "address" },
-    { name: "offer", type: "OfferItem[]" },
-    { name: "consideration", type: "ConsiderationItem[]" },
-    { name: "orderType", type: "uint8" },
-    { name: "startTime", type: "uint256" },
-    { name: "endTime", type: "uint256" },
-    { name: "zoneHash", type: "bytes32" },
-    { name: "salt", type: "uint256" },
-    { name: "conduitKey", type: "bytes32" },
-    { name: "counter", type: "uint256" },
-  ],
-  OfferItem: [
-    { name: "itemType", type: "uint8" },
-    { name: "token", type: "address" },
-    { name: "identifierOrCriteria", type: "uint256" },
-    { name: "startAmount", type: "uint256" },
-    { name: "endAmount", type: "uint256" },
-  ],
-  ConsiderationItem: [
-    { name: "itemType", type: "uint8" },
-    { name: "token", type: "address" },
-    { name: "identifierOrCriteria", type: "uint256" },
-    { name: "startAmount", type: "uint256" },
-    { name: "endAmount", type: "uint256" },
-    { name: "recipient", type: "address" },
-  ],
-}
+/**
+ * The EIP-712 types for a bulk order signature over a tree of the given
+ * height: the order types plus a `BulkOrder` whose `tree` is
+ * `OrderComponents[2]` nested `height` times. Seaport accepts heights 1 to 24.
+ */
+export const getBulkOrderTypes = (height: number) =>
+  ({
+    BulkOrder: [
+      { name: "tree", type: `OrderComponents${"[2]".repeat(height)}` },
+    ],
+    ...EIP_712_ORDER_TYPE,
+  }) as const
 
 export enum OrderType {
   FULL_OPEN = 0, // No partial fills, anyone can execute
@@ -115,16 +96,16 @@ export enum BasicOrderRouteType {
   ERC1155_TO_ERC20,
 }
 
-export const MAX_INT = BigInt(
-  "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-)
+export const MAX_INT = maxUint256
 export const ONE_HUNDRED_PERCENT_BP = 10_000n
-export const NO_CONDUIT = ethers.ZeroHash
+export const NO_CONDUIT: Hex = zeroHash
+
+export const ZERO_ADDRESS: Address = zeroAddress
 
 // Supply here any known conduit keys as well as their conduits
-export const KNOWN_CONDUIT_KEYS_TO_CONDUIT = {
+export const KNOWN_CONDUIT_KEYS_TO_CONDUIT: Record<Hex, Address> = {
   [OPENSEA_CONDUIT_KEY]: OPENSEA_CONDUIT_ADDRESS,
 }
 
-export const DOMAIN_REGISTRY_ADDRESS =
+export const DOMAIN_REGISTRY_ADDRESS: Address =
   "0x000000000DaD0DE04D2B2D4a5A74581EBA94124A"

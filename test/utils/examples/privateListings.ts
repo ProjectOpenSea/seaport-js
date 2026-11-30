@@ -1,3 +1,4 @@
+import type { Address } from "viem"
 import type {
   MatchOrdersFulfillment,
   Order,
@@ -8,7 +9,7 @@ import { generateRandomSalt } from "../../../src/utils/order"
 
 export const constructPrivateListingCounterOrder = (
   order: OrderWithCounter,
-  privateSaleRecipient: string,
+  privateSaleRecipient: Address,
 ): Order => {
   // Counter order offers up all the items in the private listing consideration
   // besides the items that are going to the private listing recipient
@@ -27,8 +28,8 @@ export const constructPrivateListingCounterOrder = (
 
   const { aggregatedStartAmount, aggregatedEndAmount } = paymentItems.reduce(
     ({ aggregatedStartAmount, aggregatedEndAmount }, item) => ({
-      aggregatedStartAmount: aggregatedStartAmount + BigInt(item.startAmount),
-      aggregatedEndAmount: aggregatedEndAmount + BigInt(item.endAmount),
+      aggregatedStartAmount: aggregatedStartAmount + item.startAmount,
+      aggregatedEndAmount: aggregatedEndAmount + item.endAmount,
     }),
     {
       aggregatedStartAmount: 0n,
@@ -45,15 +46,15 @@ export const constructPrivateListingCounterOrder = (
           itemType: paymentItems[0].itemType,
           token: paymentItems[0].token,
           identifierOrCriteria: paymentItems[0].identifierOrCriteria,
-          startAmount: aggregatedStartAmount.toString(),
-          endAmount: aggregatedEndAmount.toString(),
+          startAmount: aggregatedStartAmount,
+          endAmount: aggregatedEndAmount,
         },
       ],
       // The consideration here is empty as the original private listing order supplies
       // the taker address to receive the desired items.
       consideration: [],
       salt: generateRandomSalt(),
-      totalOriginalConsiderationItems: 0,
+      totalOriginalConsiderationItems: 0n,
     },
     signature: "0x",
   }
@@ -85,14 +86,14 @@ export const getPrivateListingFulfillments = (
     nftRelatedFulfillments.push({
       offerComponents: [
         {
-          orderIndex: 0,
-          itemIndex: offerIndex,
+          orderIndex: 0n,
+          itemIndex: BigInt(offerIndex),
         },
       ],
       considerationComponents: [
         {
-          orderIndex: 0,
-          itemIndex: considerationIndex,
+          orderIndex: 0n,
+          itemIndex: BigInt(considerationIndex),
         },
       ],
     })
@@ -112,14 +113,14 @@ export const getPrivateListingFulfillments = (
       currencyRelatedFulfillments.push({
         offerComponents: [
           {
-            orderIndex: 1,
-            itemIndex: 0,
+            orderIndex: 1n,
+            itemIndex: 0n,
           },
         ],
         considerationComponents: [
           {
-            orderIndex: 0,
-            itemIndex: considerationIndex,
+            orderIndex: 0n,
+            itemIndex: BigInt(considerationIndex),
           },
         ],
       })

@@ -1,43 +1,37 @@
-import { EIP_712_BULK_ORDER_TYPE } from "../../constants"
+import { getBulkOrderTypes } from "../../constants"
 import type { OrderComponents } from "../../types"
-import type { EIP712TypeDefinitions } from "./defaults"
-import { DefaultGetter } from "./defaults"
+import { getDefaultValue } from "./defaults"
 import { Eip712MerkleTree } from "./Eip712MerkleTree"
 import { fillArray } from "./utils"
-
-function getBulkOrderTypes(height: number): EIP712TypeDefinitions {
-  const types = { ...EIP_712_BULK_ORDER_TYPE }
-  types.BulkOrder = [
-    { name: "tree", type: `OrderComponents${`[2]`.repeat(height)}` },
-  ]
-  return types
-}
 
 export function getBulkOrderTreeHeight(length: number): number {
   return Math.max(Math.ceil(Math.log2(length)), 1)
 }
 
 export function getBulkOrderTree(
-  orderComponents: OrderComponents[],
+  orderComponents: readonly OrderComponents[],
   startIndex = 0,
   height = getBulkOrderTreeHeight(orderComponents.length + startIndex),
 ) {
   const types = getBulkOrderTypes(height)
-  const defaultNode = DefaultGetter.from(types, "OrderComponents")
   let elements = [...orderComponents]
 
   if (startIndex > 0) {
     elements = [
-      ...fillArray([] as OrderComponents[], startIndex, defaultNode),
+      ...fillArray(
+        [] as OrderComponents[],
+        startIndex,
+        getDefaultValue(types, "OrderComponents"),
+      ),
       ...orderComponents,
     ]
   }
-  const tree = new Eip712MerkleTree(
+
+  return new Eip712MerkleTree<OrderComponents>(
     types,
     "BulkOrder",
     "OrderComponents",
     elements,
     height,
   )
-  return tree
 }

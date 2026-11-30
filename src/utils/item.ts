@@ -25,7 +25,7 @@ export const isCriteriaItem = (itemType: Item["itemType"]) =>
 
 export type TimeBasedItemParams = {
   isConsiderationItem?: boolean
-  currentBlockTimestamp: number
+  currentBlockTimestamp: bigint
   ascendingAmountTimestampBuffer: number
 } & Pick<OrderParameters, "startTime" | "endTime">
 
@@ -36,10 +36,11 @@ export const getPresentItemAmount = ({
 }: Pick<Item, "startAmount" | "endAmount"> & {
   timeBasedItemParams?: TimeBasedItemParams
 }): bigint => {
-  const startAmountBn = BigInt(startAmount)
-  const endAmountBn = BigInt(endAmount)
+  const startAmountBn = startAmount
+  const endAmountBn = endAmount
 
   if (!timeBasedItemParams) {
+    // biome-ignore lint/complexity/useMathMinMax: Math.max does not take bigint
     return startAmountBn > endAmountBn ? startAmountBn : endAmountBn
   }
 
@@ -51,16 +52,14 @@ export const getPresentItemAmount = ({
     endTime,
   } = timeBasedItemParams
 
-  const startTimeBn = BigInt(startTime)
-  const endTimeBn = BigInt(endTime)
+  const startTimeBn = startTime
+  const endTimeBn = endTime
 
   const duration = endTimeBn - startTimeBn
   const isAscending = endAmountBn > startAmountBn
-  const adjustedBlockTimestamp = BigInt(
-    isAscending
-      ? currentBlockTimestamp + ascendingAmountTimestampBuffer
-      : currentBlockTimestamp,
-  )
+  const adjustedBlockTimestamp = isAscending
+    ? currentBlockTimestamp + BigInt(ascendingAmountTimestampBuffer)
+    : currentBlockTimestamp
 
   if (adjustedBlockTimestamp < startTimeBn) {
     return startAmountBn
@@ -104,8 +103,9 @@ export const getSummedTokenAndIdentifierAmounts = ({
   const tokenAndIdentifierToSummedAmount = items.reduce<
     Record<string, Record<string, bigint>>
   >((map, item) => {
-    const identifierOrCriteria =
-      itemToCriteria.get(item)?.identifier ?? item.identifierOrCriteria
+    const identifierOrCriteria = String(
+      itemToCriteria.get(item)?.identifier ?? item.identifierOrCriteria,
+    )
     // The same token can arrive in different casings (e.g. checksummed from one
     // source, lowercased from another). Normalize the key so those items are
     // summed into a single bucket, matching the case-insensitive lookup done by
@@ -140,7 +140,7 @@ export const getSummedTokenAndIdentifierAmounts = ({
  */
 export const getMaximumSizeForOrder = ({
   parameters: { offer, consideration },
-}: Order) => {
+}: Pick<Order, "parameters">) => {
   const allItems = [...offer, ...consideration]
 
   const amounts = allItems.flatMap(({ startAmount, endAmount }) => [

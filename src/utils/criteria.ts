@@ -1,5 +1,5 @@
 import { Side } from "../constants"
-import type { InputCriteria, Item, Order } from "../types"
+import type { CriteriaResolver, InputCriteria, Item, Order } from "../types"
 import { isCriteriaItem } from "./item"
 
 export const generateCriteriaResolvers = ({
@@ -10,7 +10,7 @@ export const generateCriteriaResolvers = ({
   orders: Order[]
   offerCriterias?: InputCriteria[][]
   considerationCriterias?: InputCriteria[][]
-}) => {
+}): CriteriaResolver[] => {
   const offerCriteriaItems = orders.flatMap((order, orderIndex) =>
     order.parameters.offer
       .map(
@@ -46,7 +46,6 @@ export const generateCriteriaResolvers = ({
     criterias: InputCriteria[][],
   ) =>
     criteriaItems.map(({ orderIndex, item, index, side }) => {
-      const merkleRoot = item.identifierOrCriteria || "0"
       const items =
         side === Side.OFFER
           ? orders[orderIndex].parameters.offer
@@ -63,11 +62,13 @@ export const generateCriteriaResolvers = ({
       }
 
       return {
-        orderIndex,
-        index,
+        orderIndex: BigInt(orderIndex),
+        index: BigInt(index),
         side,
         identifier: inputCriteria.identifier,
-        criteriaProof: merkleRoot === "0" ? [] : inputCriteria.proof,
+        // A zero root accepts any identifier and takes no proof.
+        criteriaProof:
+          item.identifierOrCriteria === 0n ? [] : inputCriteria.proof,
       }
     })
 

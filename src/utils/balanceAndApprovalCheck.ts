@@ -1,6 +1,11 @@
-import type { ethers } from "ethers"
+import type { Address } from "viem"
 import { type ItemType, MAX_INT } from "../constants"
-import type { InputCriteria, Item, OrderParameters } from "../types"
+import type {
+  InputCriteria,
+  Item,
+  OrderParameters,
+  SeaportConfig,
+} from "../types"
 import { approvedItemAmount } from "./approval"
 import { balanceOf } from "./balance"
 import { getItemToCriteriaMap } from "./criteria"
@@ -13,43 +18,45 @@ import {
 } from "./item"
 
 export type BalancesAndApprovals = {
-  token: string
-  identifierOrCriteria: string
+  token: Address
+  identifierOrCriteria: bigint
   balance: bigint
   approvedAmount: bigint
   itemType: ItemType
 }[]
 
 export type InsufficientBalances = {
-  token: string
-  identifierOrCriteria: string
+  token: Address
+  identifierOrCriteria: bigint
   requiredAmount: bigint
   amountHave: bigint
   itemType: ItemType
 }[]
 
 export type InsufficientApprovals = {
-  token: string
-  identifierOrCriteria: string
+  token: Address
+  identifierOrCriteria: bigint
   approvedAmount: bigint
   requiredApprovedAmount: bigint
-  operator: string
+  operator: Address
   itemType: ItemType
 }[]
 
+// The summed amounts are keyed by lowercased token and decimal identifier, see
+// getSummedTokenAndIdentifierAmounts.
 const findBalanceAndApproval = (
   balancesAndApprovals: BalancesAndApprovals,
   token: string,
-  identifierOrCriteria: string,
+  identifierOrCriteria: string | bigint,
 ) => {
+  const identifier = BigInt(identifierOrCriteria)
   const balanceAndApproval = balancesAndApprovals.find(
     ({
       token: checkedToken,
       identifierOrCriteria: checkedIdentifierOrCriteria,
     }) =>
       token.toLowerCase() === checkedToken.toLowerCase() &&
-      checkedIdentifierOrCriteria.toLowerCase() ===
-        identifierOrCriteria.toLowerCase(),
+      checkedIdentifierOrCriteria === identifier,
   )
 
   if (!balanceAndApproval) {
@@ -66,13 +73,13 @@ export const getBalancesAndApprovals = async ({
   items,
   criterias,
   operator,
-  provider,
+  publicClient,
 }: {
-  owner: string
+  owner: Address
   items: Item[]
   criterias: InputCriteria[]
-  operator: string
-  provider: ethers.Provider
+  operator: Address
+  publicClient: SeaportConfig["publicClient"]
 }): Promise<BalancesAndApprovals> => {
   const itemToCriteria = getItemToCriteriaMap(items, criterias)
 
@@ -85,7 +92,7 @@ export const getBalancesAndApprovals = async ({
           owner,
           item,
           operator,
-          provider,
+          publicClient,
           itemToCriteria.get(item),
         )
       } else if (isErc20Item(item.itemType)) {
@@ -93,7 +100,7 @@ export const getBalancesAndApprovals = async ({
           owner,
           item,
           operator,
-          provider,
+          publicClient,
         )
       } else {
         // If native token, we don't need to check for approvals
@@ -107,7 +114,7 @@ export const getBalancesAndApprovals = async ({
         balance: await balanceOf(
           owner,
           item,
-          provider,
+          publicClient,
           itemToCriteria.get(item),
         ),
         approvedAmount,
@@ -126,7 +133,7 @@ export const getInsufficientBalanceAndApprovalAmounts = ({
   tokenAndIdentifierAmounts: ReturnType<
     typeof getSummedTokenAndIdentifierAmounts
   >
-  operator: string
+  operator: Address
 }): {
   insufficientBalances: InsufficientBalances
   insufficientApprovals: InsufficientApprovals
@@ -169,7 +176,7 @@ export const getInsufficientBalanceAndApprovalAmounts = ({
           // using it here silently lowercased every approval action's token and
           // broke consumers comparing against a checksummed address.
           token: balanceAndApproval.token,
-          identifierOrCriteria,
+          identifierOrCriteria: BigInt(identifierOrCriteria),
           requiredAmount: amount,
           amountHave: balanceAndApproval[filterKey],
           itemType: balanceAndApproval.itemType,
@@ -218,7 +225,7 @@ export const validateOfferBalancesAndApprovals = ({
   timeBasedItemParams?: TimeBasedItemParams
   throwOnInsufficientBalances?: boolean
   throwOnInsufficientApprovals?: boolean
-  operator: string
+  operator: Address
 } & Pick<OrderParameters, "offer"> & {
     criterias: InputCriteria[]
   }): InsufficientApprovals => {
@@ -278,8 +285,8 @@ export const validateBasicFulfillBalancesAndApprovals = ({
   offererBalancesAndApprovals: BalancesAndApprovals
   fulfillerBalancesAndApprovals: BalancesAndApprovals
   timeBasedItemParams: TimeBasedItemParams
-  offererOperator: string
-  fulfillerOperator: string
+  offererOperator: Address
+  fulfillerOperator: Address
 } & Pick<OrderParameters, "offer" | "consideration">) => {
   validateOfferBalancesAndApprovals({
     offer,
@@ -370,7 +377,7 @@ export const validateCumulativeFulfillerBalances = ({
       const balanceAndApproval = fulfillerBalancesAndApprovals.find(
         entry =>
           entry.token.toLowerCase() === token.toLowerCase() &&
-          entry.identifierOrCriteria === identifierOrCriteria,
+          entry.identifierOrCriteria === BigInt(identifierOrCriteria),
       )
       if (!balanceAndApproval || !isErc20Item(balanceAndApproval.itemType)) {
         continue
@@ -400,8 +407,8 @@ export const validateCumulativeFulfillerBalances = ({
  */
 export const validateCumulativeOffererBalancesAndApprovals = (
   orders: {
-    offerer: string
-    operator: string
+    offerer: Address
+    operator: Address
     offeredAmounts: Record<string, Record<string, bigint>>
     balancesAndApprovals: BalancesAndApprovals
   }[],
@@ -409,7 +416,7 @@ export const validateCumulativeOffererBalancesAndApprovals = (
   const offerers = new Map<
     string,
     {
-      operator: string
+      operator: Address
       offeredAmounts: Record<string, Record<string, bigint>>
       balancesAndApprovals: BalancesAndApprovals
     }
@@ -477,8 +484,8 @@ export const validateStandardFulfillBalancesAndApprovals = ({
   offererBalancesAndApprovals: BalancesAndApprovals
   fulfillerBalancesAndApprovals: BalancesAndApprovals
   timeBasedItemParams: TimeBasedItemParams
-  offererOperator: string
-  fulfillerOperator: string
+  offererOperator: Address
+  fulfillerOperator: Address
   offerItemsGoToFulfiller?: boolean
 }) => {
   validateOfferBalancesAndApprovals({

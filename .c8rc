@@ -1,5 +1,5 @@
 {
   "reporter": ["lcov", "text"],
   "src": ["src"],
-  "exclude": ["src/abi/*", "src/typechain-types/*", "test/**"]
+  "exclude": ["src/abi/*", "test/**"]
 }

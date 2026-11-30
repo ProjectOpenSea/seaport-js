@@ -1,10 +1,15 @@
 import {
-  type BigNumberish,
-  ethers,
-  type Overrides,
-  type Signer,
-  type TransactionResponse,
-} from "ethers"
+  type AbiStateMutability,
+  type Address,
+  type ContractFunctionName,
+  type ContractFunctionReturnType,
+  type Hash,
+  type Hex,
+  isAddressEqual,
+  size,
+  zeroAddress,
+} from "viem"
+import { seaportAbi } from "../abi"
 import {
   BasicOrderRouteType,
   ItemType,
@@ -12,21 +17,18 @@ import {
   OrderType,
 } from "../constants"
 import type {
-  BasicOrderParametersStruct,
-  FulfillmentComponentStruct,
-  OrderStruct,
-} from "../typechain-types/Seaport"
-import type {
+  AccountOption,
   AdvancedOrder,
   ConsiderationItem,
   ExchangeAction,
+  FulfillmentComponent,
   InputCriteria,
   Order,
   OrderParameters,
   OrderStatus,
   OrderUseCase,
   OrderWithCounter,
-  SeaportContract,
+  TransactionOverrides,
 } from "../types"
 import { getApprovalActions, getApprovalDedupKey } from "./approval"
 import {
@@ -58,11 +60,21 @@ import {
   totalItemsAmount,
 } from "./order"
 import {
-  type ContractMethodReturnType,
+  type Clients,
   executeAllActions,
   executeApprovals,
   getTransactionMethods,
 } from "./usecase"
+
+export type SeaportFunctionResult<
+  F extends ContractFunctionName<typeof seaportAbi>,
+> = ContractFunctionReturnType<typeof seaportAbi, AbiStateMutability, F>
+
+type SeaportTarget = {
+  clients: Clients
+  account?: AccountOption
+  seaportAddress: Address
+}
 
 /**
  * We should use basic fulfill order if the order adheres to the following criteria:
@@ -143,8 +155,10 @@ export const shouldUseBasicFulfill = (
   const [firstConsideration, ...restConsideration] = considerationIncludingTips
 
   // 7. First consideration item must contain the offerer as the recipient
-  const firstConsiderationRecipientIsNotOfferer =
-    firstConsideration.recipient.toLowerCase() !== offerer.toLowerCase()
+  const firstConsiderationRecipientIsNotOfferer = !isAddressEqual(
+    firstConsideration.recipient,
+    offerer,
+  )
 
   if (firstConsiderationRecipientIsNotOfferer) {
     return false
@@ -157,7 +171,7 @@ export const shouldUseBasicFulfill = (
   if (
     considerationIncludingTips.length > 1 &&
     restConsideration.every(item => item.itemType === offer[0].itemType) &&
-    totalItemsAmount(restConsideration).endAmount > BigInt(offer[0].endAmount)
+    totalItemsAmount(restConsideration).endAmount > offer[0].endAmount
   ) {
     return false
   }
@@ -168,15 +182,15 @@ export const shouldUseBasicFulfill = (
   //  currencies needs to be zero, and the amounts on the 721 item need to be 1
   const nativeCurrencyIsZeroAddress = currencies
     .filter(({ itemType }) => itemType === ItemType.NATIVE)
-    .every(({ token }) => token === ethers.ZeroAddress)
+    .every(({ token }) => isAddressEqual(token, zeroAddress))
 
   const currencyIdentifiersAreZero = currencies.every(
-    ({ identifierOrCriteria }) => BigInt(identifierOrCriteria) === 0n,
+    ({ identifierOrCriteria }) => identifierOrCriteria === 0n,
   )
 
   const erc721sAreSingleAmount = nfts
     .filter(({ itemType }) => itemType === ItemType.ERC721)
-    .every(({ endAmount }) => endAmount === "1")
+    .every(({ endAmount }) => endAmount === 1n)
 
   return (
     nativeCurrencyIsZeroAddress &&
@@ -205,35 +219,32 @@ const offerAndConsiderationFulfillmentMapping: {
 export function fulfillBasicOrder(
   {
     order,
-    seaportContract,
+    clients,
+    account,
+    seaportAddress,
     offererBalancesAndApprovals,
     fulfillerBalancesAndApprovals,
     timeBasedItemParams,
     offererOperator,
     fulfillerOperator,
-    signer,
     tips = [],
     conduitKey = NO_CONDUIT,
     domain,
     overrides,
-  }: {
+  }: SeaportTarget & {
     order: Order
-    seaportContract: SeaportContract
     offererBalancesAndApprovals: BalancesAndApprovals
     fulfillerBalancesAndApprovals: BalancesAndApprovals
     timeBasedItemParams: TimeBasedItemParams
-    offererOperator: string
-    fulfillerOperator: string
-    signer: Signer
+    offererOperator: Address
+    fulfillerOperator: Address
     tips?: ConsiderationItem[]
-    conduitKey: string
+    conduitKey: Hex
     domain?: string
-    overrides?: Overrides
+    overrides?: TransactionOverrides
   },
   exactApproval: boolean,
-): OrderUseCase<
-  ExchangeAction<ContractMethodReturnType<SeaportContract, "fulfillBasicOrder">>
-> {
+): OrderUseCase<ExchangeAction<boolean>> {
   const { offer, consideration } = order.parameters
   const considerationIncludingTips = [...consideration, ...tips]
 
@@ -252,10 +263,7 @@ export function fulfillBasicOrder(
   }
 
   const additionalRecipients = forAdditionalRecipients.map(
-    ({ startAmount, recipient }) => ({
-      amount: startAmount,
-      recipient,
-    }),
+    ({ startAmount, recipient }) => ({ amount: startAmount, recipient }),
   )
 
   const considerationWithoutOfferItemType = considerationIncludingTips.filter(
@@ -269,7 +277,7 @@ export function fulfillBasicOrder(
       ...timeBasedItemParams,
       isConsiderationItem: true,
     },
-  })[ethers.ZeroAddress]?.["0"]
+  })[zeroAddress]?.["0"]
 
   const insufficientApprovals = validateBasicFulfillBalancesAndApprovals({
     offer,
@@ -281,7 +289,7 @@ export function fulfillBasicOrder(
     fulfillerOperator,
   })
 
-  const basicOrderParameters: BasicOrderParametersStruct = {
+  const basicOrderParameters = {
     offerer: order.parameters.offerer,
     offererConduitKey: order.parameters.conduitKey,
     zone: order.parameters.zone,
@@ -299,31 +307,34 @@ export function fulfillBasicOrder(
     startTime: order.parameters.startTime,
     endTime: order.parameters.endTime,
     salt: order.parameters.salt,
-    totalOriginalAdditionalRecipients:
+    totalOriginalAdditionalRecipients: BigInt(
       order.parameters.consideration.length - 1,
+    ),
     signature: order.signature,
     fulfillerConduitKey: conduitKey,
     additionalRecipients,
     zoneHash: order.parameters.zoneHash,
   }
 
-  overrides = { ...overrides, value: totalNativeAmount }
-
   const approvalActions = getApprovalActions(
     insufficientApprovals,
     exactApproval,
-    signer,
+    clients,
+    account,
   )
 
   const exchangeAction = {
     type: "exchange",
-    transactionMethods: getTransactionMethods(
-      signer,
-      seaportContract,
-      "fulfillBasicOrder",
-      [basicOrderParameters, overrides],
+    transactionMethods: getTransactionMethods({
+      clients,
+      account,
+      address: seaportAddress,
+      abi: seaportAbi,
+      functionName: "fulfillBasicOrder",
+      args: [basicOrderParameters],
       domain,
-    ),
+      overrides: { ...overrides, value: totalNativeAmount ?? 0n },
+    }),
   } as const
 
   const actions = [...approvalActions, exchangeAction] as const
@@ -331,22 +342,24 @@ export function fulfillBasicOrder(
   return {
     actions,
     executeAllActions: () =>
-      executeAllActions(actions) as Promise<TransactionResponse>,
-    executeApprovals: () => executeApprovals(actions),
+      executeAllActions(actions, clients.publicClient) as Promise<Hash>,
+    executeApprovals: () => executeApprovals(actions, clients.publicClient),
   }
 }
 
 export function fulfillStandardOrder(
   {
     order,
-    unitsToFill = 0,
+    unitsToFill,
     totalSize,
     totalFilled,
     offerCriteria,
     considerationCriteria,
     tips = [],
     extraData,
-    seaportContract,
+    clients,
+    account,
+    seaportAddress,
     offererBalancesAndApprovals,
     fulfillerBalancesAndApprovals,
     offererOperator,
@@ -355,40 +368,30 @@ export function fulfillStandardOrder(
     conduitKey,
     recipientAddress,
     fulfillerAddress,
-    signer,
     domain,
     overrides,
-  }: {
+  }: SeaportTarget & {
     order: Order
-    unitsToFill?: BigNumberish
+    unitsToFill?: bigint
     totalFilled: bigint
     totalSize: bigint
     offerCriteria: InputCriteria[]
     considerationCriteria: InputCriteria[]
     tips?: ConsiderationItem[]
-    extraData?: string
-    seaportContract: SeaportContract
+    extraData?: Hex
     offererBalancesAndApprovals: BalancesAndApprovals
     fulfillerBalancesAndApprovals: BalancesAndApprovals
-    offererOperator: string
-    fulfillerOperator: string
-    conduitKey: string
-    recipientAddress: string
-    fulfillerAddress: string
+    offererOperator: Address
+    fulfillerOperator: Address
+    conduitKey: Hex
+    recipientAddress: Address
+    fulfillerAddress: Address
     timeBasedItemParams: TimeBasedItemParams
-    signer: Signer
     domain?: string
-    overrides?: Overrides
+    overrides?: TransactionOverrides
   },
   exactApproval: boolean,
-): OrderUseCase<
-  ExchangeAction<
-    ContractMethodReturnType<
-      SeaportContract,
-      "fulfillAdvancedOrder" | "fulfillOrder"
-    >
-  >
-> {
+): OrderUseCase<ExchangeAction<boolean>> {
   assertNoCriteriaTips(tips)
 
   if (unitsToFill) {
@@ -464,7 +467,7 @@ export function fulfillStandardOrder(
       ...timeBasedItemParams,
       isConsiderationItem: true,
     },
-  })[ethers.ZeroAddress]?.["0"]
+  })[zeroAddress]?.["0"]
 
   const insufficientApprovals = validateStandardFulfillBalancesAndApprovals({
     offer,
@@ -482,12 +485,11 @@ export function fulfillStandardOrder(
     ),
   })
 
-  overrides = { ...overrides, value: totalNativeAmount }
-
   const approvalActions = getApprovalActions(
     insufficientApprovals,
     exactApproval,
-    signer,
+    clients,
+    account,
   )
 
   const isGift = !offerItemsLandWithFulfiller(
@@ -501,13 +503,22 @@ export function fulfillStandardOrder(
     isGift ||
     hasExtraData(extraData)
 
-  const orderAccountingForTips: OrderStruct = {
+  const orderAccountingForTips: Order = {
     ...order,
     parameters: {
       ...order.parameters,
       consideration: [...order.parameters.consideration, ...tips],
-      totalOriginalConsiderationItems: consideration.length,
+      totalOriginalConsiderationItems: BigInt(consideration.length),
     },
+  }
+
+  const transactionOptions = {
+    clients,
+    account,
+    address: seaportAddress,
+    abi: seaportAbi,
+    domain,
+    overrides: { ...overrides, value: totalNativeAmount ?? 0n },
   }
 
   const { numerator, denominator } = getAdvancedOrderNumeratorDenominator(
@@ -518,11 +529,10 @@ export function fulfillStandardOrder(
   const exchangeAction = {
     type: "exchange",
     transactionMethods: useAdvanced
-      ? getTransactionMethods(
-          signer,
-          seaportContract,
-          "fulfillAdvancedOrder",
-          [
+      ? getTransactionMethods({
+          ...transactionOptions,
+          functionName: "fulfillAdvancedOrder",
+          args: [
             {
               ...orderAccountingForTips,
               numerator,
@@ -538,17 +548,13 @@ export function fulfillStandardOrder(
               : [],
             conduitKey,
             recipientAddress,
-            overrides,
           ],
-          domain,
-        )
-      : getTransactionMethods(
-          signer,
-          seaportContract,
-          "fulfillOrder",
-          [orderAccountingForTips, conduitKey, overrides],
-          domain,
-        ),
+        })
+      : getTransactionMethods({
+          ...transactionOptions,
+          functionName: "fulfillOrder",
+          args: [orderAccountingForTips, conduitKey],
+        }),
   } as const
 
   const actions = [...approvalActions, exchangeAction] as const
@@ -556,8 +562,8 @@ export function fulfillStandardOrder(
   return {
     actions,
     executeAllActions: () =>
-      executeAllActions(actions) as Promise<TransactionResponse>,
-    executeApprovals: () => executeApprovals(actions),
+      executeAllActions(actions, clients.publicClient) as Promise<Hash>,
+    executeApprovals: () => executeApprovals(actions, clients.publicClient),
   }
 }
 
@@ -569,13 +575,13 @@ export function fulfillStandardOrder(
  * the same thing, so it counts as landing with them too.
  */
 export function offerItemsLandWithFulfiller(
-  recipientAddress: string,
-  fulfillerAddress: string,
+  recipientAddress: Address | undefined,
+  fulfillerAddress: Address,
 ): boolean {
   return (
     !recipientAddress ||
-    recipientAddress.toLowerCase() === ethers.ZeroAddress.toLowerCase() ||
-    recipientAddress.toLowerCase() === fulfillerAddress.toLowerCase()
+    isAddressEqual(recipientAddress, zeroAddress) ||
+    isAddressEqual(recipientAddress, fulfillerAddress)
   )
 }
 
@@ -586,8 +592,8 @@ export function offerItemsLandWithFulfiller(
  * `fulfillOrder` hand the zone an empty value, so a fill with extraData to pass
  * on has to take the advanced route or the bytes are silently dropped.
  */
-export function hasExtraData(extraData?: string): boolean {
-  return Boolean(extraData) && ethers.dataLength(extraData as string) > 0
+export function hasExtraData(extraData?: Hex): boolean {
+  return extraData !== undefined && size(extraData) > 0
 }
 
 export function validateAndSanitizeFromOrderStatus(
@@ -640,56 +646,53 @@ export function isOrderFulfillable({
  */
 export function hasOrderExpired(
   { parameters: { endTime } }: Order,
-  currentBlockTimestamp: number,
+  currentBlockTimestamp: bigint,
 ): boolean {
-  return BigInt(endTime) <= BigInt(currentBlockTimestamp)
+  return endTime <= currentBlockTimestamp
 }
 
 export type FulfillOrdersMetadata = {
   order: Order
-  orderHash: string
-  unitsToFill?: BigNumberish
+  orderHash: Hex
+  unitsToFill?: bigint
   orderStatus: OrderStatus
   offerCriteria: InputCriteria[]
   considerationCriteria: InputCriteria[]
   tips: ConsiderationItem[]
-  extraData: string
+  extraData: Hex
   offererBalancesAndApprovals: BalancesAndApprovals
-  offererOperator: string
+  offererOperator: Address
 }[]
 
 export function fulfillAvailableOrders({
   ordersMetadata,
-  seaportContract,
+  clients,
+  account,
+  seaportAddress,
   fulfillerBalancesAndApprovals,
   fulfillerOperator,
   currentBlockTimestamp,
   ascendingAmountTimestampBuffer,
   conduitKey,
-  signer,
   recipientAddress,
   fulfillerAddress,
   exactApproval,
   domain,
   overrides,
-}: {
+}: SeaportTarget & {
   ordersMetadata: FulfillOrdersMetadata
-  seaportContract: SeaportContract
   fulfillerBalancesAndApprovals: BalancesAndApprovals
-  fulfillerOperator: string
-  currentBlockTimestamp: number
+  fulfillerOperator: Address
+  currentBlockTimestamp: bigint
   ascendingAmountTimestampBuffer: number
-  conduitKey: string
-  signer: Signer
-  recipientAddress: string
-  fulfillerAddress: string
+  conduitKey: Hex
+  recipientAddress: Address
+  fulfillerAddress: Address
   exactApproval: boolean
   domain?: string
-  overrides?: Overrides
+  overrides?: TransactionOverrides
 }): OrderUseCase<
-  ExchangeAction<
-    ContractMethodReturnType<SeaportContract, "fulfillAvailableAdvancedOrders">
-  >
+  ExchangeAction<SeaportFunctionResult<"fulfillAvailableAdvancedOrders">>
 > {
   ordersMetadata.forEach(({ tips }) => assertNoCriteriaTips(tips))
 
@@ -724,17 +727,9 @@ export function fulfillAvailableOrders({
     )
   }
 
-  const adjustTips = (orderMetadata: {
-    order: Order
-    unitsToFill?: BigNumberish
-    orderStatus: OrderStatus
-    offerCriteria: InputCriteria[]
-    considerationCriteria: InputCriteria[]
-    tips: ConsiderationItem[]
-    extraData: string
-    offererBalancesAndApprovals: BalancesAndApprovals
-    offererOperator: string
-  }): ConsiderationItem[] => {
+  const adjustTips = (
+    orderMetadata: FulfillOrdersMetadata[number],
+  ): ConsiderationItem[] => {
     if (!orderMetadata.tips?.length) {
       return []
     }
@@ -867,8 +862,7 @@ export function fulfillAvailableOrders({
       })
 
       totalNativeAmount =
-        totalNativeAmount +
-        (summedConsideration[ethers.ZeroAddress]?.["0"] ?? 0n)
+        totalNativeAmount + (summedConsideration[zeroAddress]?.["0"] ?? 0n)
 
       for (const [token, identifierToAmount] of Object.entries(
         summedConsideration,
@@ -946,8 +940,6 @@ export function fulfillAvailableOrders({
     },
   )
 
-  overrides = { ...overrides, value: totalNativeAmount }
-
   validateCumulativeOffererBalancesAndApprovals(offeredByOrder)
 
   validateCumulativeFulfillerBalances({
@@ -975,7 +967,7 @@ export function fulfillAvailableOrders({
   const approvalsForBatch = totalInsufficientApprovals.map(approval => {
     const cumulative =
       cumulativeFulfillerAmounts[approval.token.toLowerCase()]?.[
-        approval.identifierOrCriteria
+        String(approval.identifierOrCriteria)
       ]
     return cumulative !== undefined &&
       cumulative > approval.requiredApprovedAmount
@@ -986,11 +978,12 @@ export function fulfillAvailableOrders({
   const approvalActions = getApprovalActions(
     approvalsForBatch,
     exactApproval,
-    signer,
+    clients,
+    account,
   )
 
   const advancedOrdersWithTips: AdvancedOrder[] = sanitizedOrdersMetadata.map(
-    ({ order, unitsToFill = 0, tips, extraData }) => {
+    ({ order, unitsToFill, tips, extraData }) => {
       const { numerator, denominator } = getAdvancedOrderNumeratorDenominator(
         order,
         unitsToFill,
@@ -1006,8 +999,9 @@ export function fulfillAvailableOrders({
         parameters: {
           ...order.parameters,
           consideration: considerationIncludingTips,
-          totalOriginalConsiderationItems:
+          totalOriginalConsiderationItems: BigInt(
             order.parameters.consideration.length,
+          ),
         },
         numerator,
         denominator,
@@ -1021,11 +1015,13 @@ export function fulfillAvailableOrders({
 
   const exchangeAction = {
     type: "exchange",
-    transactionMethods: getTransactionMethods(
-      signer,
-      seaportContract,
-      "fulfillAvailableAdvancedOrders",
-      [
+    transactionMethods: getTransactionMethods({
+      clients,
+      account,
+      address: seaportAddress,
+      abi: seaportAbi,
+      functionName: "fulfillAvailableAdvancedOrders",
+      args: [
         advancedOrdersWithTips,
         hasCriteriaItems
           ? generateCriteriaResolvers({
@@ -1042,11 +1038,11 @@ export function fulfillAvailableOrders({
         considerationFulfillments,
         conduitKey,
         recipientAddress,
-        advancedOrdersWithTips.length,
-        overrides,
+        BigInt(advancedOrdersWithTips.length),
       ],
       domain,
-    ),
+      overrides: { ...overrides, value: totalNativeAmount },
+    }),
   } as const
 
   const actions = [...approvalActions, exchangeAction] as const
@@ -1054,16 +1050,16 @@ export function fulfillAvailableOrders({
   return {
     actions,
     executeAllActions: () =>
-      executeAllActions(actions) as Promise<TransactionResponse>,
-    executeApprovals: () => executeApprovals(actions),
+      executeAllActions(actions, clients.publicClient) as Promise<Hash>,
+    executeApprovals: () => executeApprovals(actions, clients.publicClient),
   }
 }
 
 export function generateFulfillOrdersFulfillments(
   ordersMetadata: FulfillOrdersMetadata,
 ): {
-  offerFulfillments: FulfillmentComponentStruct[][]
-  considerationFulfillments: FulfillmentComponentStruct[][]
+  offerFulfillments: FulfillmentComponent[][]
+  considerationFulfillments: FulfillmentComponent[][]
 } {
   const hashAggregateKey = ({
     sourceOrDestination,
@@ -1071,21 +1067,18 @@ export function generateFulfillOrdersFulfillments(
     token,
     identifier,
   }: {
-    sourceOrDestination: string
-    operator?: string
-    token: string
-    identifier: string
+    sourceOrDestination: Address
+    operator?: Address | ""
+    token: Address
+    identifier: bigint
   }) =>
     `${sourceOrDestination.toLowerCase()}-${operator.toLowerCase()}-${token.toLowerCase()}-${identifier}`
 
-  const offerAggregatedFulfillments: Record<
-    string,
-    FulfillmentComponentStruct[]
-  > = {}
+  const offerAggregatedFulfillments: Record<string, FulfillmentComponent[]> = {}
 
   const considerationAggregatedFulfillments: Record<
     string,
-    FulfillmentComponentStruct[]
+    FulfillmentComponent[]
   > = {}
 
   ordersMetadata.forEach(
@@ -1107,7 +1100,7 @@ export function generateFulfillOrdersFulfillments(
 
         offerAggregatedFulfillments[aggregateKey] = [
           ...(offerAggregatedFulfillments[aggregateKey] ?? []),
-          { orderIndex, itemIndex },
+          { orderIndex: BigInt(orderIndex), itemIndex: BigInt(itemIndex) },
         ]
       })
     },
@@ -1131,7 +1124,7 @@ export function generateFulfillOrdersFulfillments(
 
           considerationAggregatedFulfillments[aggregateKey] = [
             ...(considerationAggregatedFulfillments[aggregateKey] ?? []),
-            { orderIndex, itemIndex },
+            { orderIndex: BigInt(orderIndex), itemIndex: BigInt(itemIndex) },
           ]
         },
       )
@@ -1177,8 +1170,8 @@ export function assertNoCriteriaTips(tips: ConsiderationItem[]) {
  * order, while the same zero as a string reached the "must be greater than 0"
  * check in mapOrderAmountsFromUnitsToFill. Settle it before any of that runs.
  */
-export const assertUnitsToFillIsPositive = (unitsToFill?: BigNumberish) => {
-  if (unitsToFill != null && BigInt(unitsToFill) <= 0n) {
+export const assertUnitsToFillIsPositive = (unitsToFill?: bigint) => {
+  if (unitsToFill != null && unitsToFill <= 0n) {
     throw new Error("Units to fill must be greater than 0")
   }
 }
@@ -1197,16 +1190,16 @@ export const assertUnitsToFillIsPositive = (unitsToFill?: BigNumberish) => {
  * getAdvancedOrderNumeratorDenominator still rejects it.
  */
 export const clampUnitsToRemaining = (
-  unitsToFill: BigNumberish,
+  unitsToFill: bigint,
   { totalFilled, totalSize }: Pick<OrderStatus, "totalFilled" | "totalSize">,
-): BigNumberish => {
+): bigint => {
   if (totalFilled === 0n) {
     return unitsToFill
   }
 
   const remaining = totalSize - totalFilled
 
-  return BigInt(unitsToFill) > remaining ? remaining : unitsToFill
+  return unitsToFill > remaining ? remaining : unitsToFill
 }
 
 /**
@@ -1221,8 +1214,8 @@ export const clampUnitsToRemaining = (
  */
 export const getEntriesSeaportFills = (
   entries: {
-    orderHash: string
-    unitsToFill?: BigNumberish
+    orderHash: Hex
+    unitsToFill?: bigint
     orderStatus: Pick<OrderStatus, "totalFilled" | "totalSize">
   }[],
 ): boolean[] => {
@@ -1231,7 +1224,7 @@ export const getEntriesSeaportFills = (
   return entries.map(
     ({ orderHash, unitsToFill, orderStatus: { totalFilled, totalSize } }) => {
       const filled = filledInBatch.get(orderHash) ?? totalFilled
-      const units = unitsToFill ? BigInt(unitsToFill) : totalSize - totalFilled
+      const units = unitsToFill ? unitsToFill : totalSize - totalFilled
 
       if (filled + units > totalSize) {
         return false
@@ -1244,8 +1237,8 @@ export const getEntriesSeaportFills = (
 }
 
 export const getAdvancedOrderNumeratorDenominator = (
-  order: Order,
-  unitsToFill?: BigNumberish,
+  order: Pick<Order, "parameters">,
+  unitsToFill?: bigint,
 ) => {
   // Used for advanced order cases
   const maxUnits = getMaximumSizeForOrder(order)
@@ -1254,7 +1247,7 @@ export const getAdvancedOrderNumeratorDenominator = (
   let numerator = 1n
   let denominator = 1n
   if (unitsToFill) {
-    const unitsToFillBn = BigInt(unitsToFill)
+    const unitsToFillBn = unitsToFill
 
     // maxUnits is the greatest common divisor of every item amount, i.e. the
     // number of units the order can be split into while keeping every fill

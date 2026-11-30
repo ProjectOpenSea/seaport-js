@@ -1,5 +1,5 @@
 import { expect } from "chai"
-import { ZeroAddress, ZeroHash } from "ethers"
+import { zeroAddress, zeroHash } from "viem"
 import { ItemType, OrderType, Side } from "../../src/constants"
 import type {
   ConsiderationItem,
@@ -11,21 +11,21 @@ import { generateCriteriaResolvers } from "../../src/utils/criteria"
 
 const offerItem = (
   itemType: ItemType,
-  identifierOrCriteria = "0",
+  identifierOrCriteria = 0n,
 ): OfferItem => ({
   itemType,
-  token: ZeroAddress,
+  token: zeroAddress,
   identifierOrCriteria,
-  startAmount: "1",
-  endAmount: "1",
+  startAmount: 1n,
+  endAmount: 1n,
 })
 
 const considerationItem = (
   itemType: ItemType,
-  identifierOrCriteria = "0",
+  identifierOrCriteria = 0n,
 ): ConsiderationItem => ({
   ...offerItem(itemType, identifierOrCriteria),
-  recipient: ZeroAddress,
+  recipient: zeroAddress,
 })
 
 const order = (
@@ -33,17 +33,17 @@ const order = (
   consideration: ConsiderationItem[] = [],
 ): Order => ({
   parameters: {
-    offerer: ZeroAddress,
-    zone: ZeroAddress,
+    offerer: zeroAddress,
+    zone: zeroAddress,
     orderType: OrderType.FULL_OPEN,
-    startTime: "0",
-    endTime: "0",
-    zoneHash: ZeroHash,
-    salt: "0",
+    startTime: 0n,
+    endTime: 0n,
+    zoneHash: zeroHash,
+    salt: 0n,
     offer,
     consideration,
-    totalOriginalConsiderationItems: consideration.length,
-    conduitKey: ZeroHash,
+    totalOriginalConsiderationItems: BigInt(consideration.length),
+    conduitKey: zeroHash,
   },
   signature: "0x",
 })
@@ -54,7 +54,7 @@ describe("generateCriteriaResolvers", () => {
     // single entry while the criteria item sits at index 1. Indexing the flat
     // criteria array by the item's offer position looked up criterias[0][1],
     // which is undefined.
-    const criteria: InputCriteria = { identifier: "42", proof: [] }
+    const criteria: InputCriteria = { identifier: 42n, proof: [] }
 
     const resolvers = generateCriteriaResolvers({
       orders: [
@@ -67,11 +67,11 @@ describe("generateCriteriaResolvers", () => {
     })
 
     expect(resolvers).to.have.lengthOf(1)
-    expect(resolvers[0].identifier).to.equal("42")
+    expect(resolvers[0].identifier).to.equal(42n)
     // index stays the position in the full offer array, which is what Seaport's
     // criteria resolvers expect.
-    expect(resolvers[0].index).to.equal(1)
-    expect(resolvers[0].orderIndex).to.equal(0)
+    expect(resolvers[0].index).to.equal(1n)
+    expect(resolvers[0].orderIndex).to.equal(0n)
     expect(resolvers[0].side).to.equal(Side.OFFER)
   })
 
@@ -87,8 +87,8 @@ describe("generateCriteriaResolvers", () => {
       ],
       offerCriterias: [
         [
-          { identifier: "11", proof: [] },
-          { identifier: "22", proof: [] },
+          { identifier: 11n, proof: [] },
+          { identifier: 22n, proof: [] },
         ],
       ],
     })
@@ -96,8 +96,8 @@ describe("generateCriteriaResolvers", () => {
     expect(
       resolvers.map(({ index, identifier }) => ({ index, identifier })),
     ).to.deep.equal([
-      { index: 1, identifier: "11" },
-      { index: 3, identifier: "22" },
+      { index: 1n, identifier: 11n },
+      { index: 3n, identifier: 22n },
     ])
   })
 
@@ -112,8 +112,8 @@ describe("generateCriteriaResolvers", () => {
           ],
         ),
       ],
-      offerCriterias: [[{ identifier: "7", proof: [] }]],
-      considerationCriterias: [[{ identifier: "9", proof: [] }]],
+      offerCriterias: [[{ identifier: 7n, proof: [] }]],
+      considerationCriterias: [[{ identifier: 9n, proof: [] }]],
     })
 
     expect(
@@ -123,8 +123,8 @@ describe("generateCriteriaResolvers", () => {
         identifier,
       })),
     ).to.deep.equal([
-      { side: Side.OFFER, index: 0, identifier: "7" },
-      { side: Side.CONSIDERATION, index: 1, identifier: "9" },
+      { side: Side.OFFER, index: 0n, identifier: 7n },
+      { side: Side.CONSIDERATION, index: 1n, identifier: 9n },
     ])
   })
 
@@ -138,8 +138,8 @@ describe("generateCriteriaResolvers", () => {
         ]),
       ],
       offerCriterias: [
-        [{ identifier: "100", proof: [] }],
-        [{ identifier: "200", proof: [] }],
+        [{ identifier: 100n, proof: [] }],
+        [{ identifier: 200n, proof: [] }],
       ],
     })
 
@@ -150,8 +150,8 @@ describe("generateCriteriaResolvers", () => {
         identifier,
       })),
     ).to.deep.equal([
-      { orderIndex: 0, index: 0, identifier: "100" },
-      { orderIndex: 1, index: 1, identifier: "200" },
+      { orderIndex: 0n, index: 0n, identifier: 100n },
+      { orderIndex: 1n, index: 1n, identifier: 200n },
     ])
   })
 
@@ -164,7 +164,7 @@ describe("generateCriteriaResolvers", () => {
           order([offerItem(ItemType.ERC721_WITH_CRITERIA)]),
           order([offerItem(ItemType.ERC721_WITH_CRITERIA)]),
         ],
-        offerCriterias: [[{ identifier: "1", proof: [] }]],
+        offerCriterias: [[{ identifier: 1n, proof: [] }]],
       }),
     ).to.throw(
       "You must supply the appropriate criterias for criteria based items",

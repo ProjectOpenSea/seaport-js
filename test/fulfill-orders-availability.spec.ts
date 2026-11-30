@@ -1,6 +1,5 @@
 import { expect } from "chai"
-import type { JsonRpcSigner } from "ethers"
-import { parseEther } from "ethers"
+import { type Address, parseEther } from "viem"
 import { ItemType } from "../src/constants"
 import type { CreateOrderInput, OrderWithCounter } from "../src/types"
 import { describeWithFixture } from "./utils/setup"
@@ -8,56 +7,54 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user I want a batch fulfill to survive one unfillable order",
   fixture => {
-    let offerer: JsonRpcSigner
-    let fulfiller: JsonRpcSigner
+    let offerer: Address
+    let fulfiller: Address
     let firstOrder: OrderWithCounter
     let secondOrder: OrderWithCounter
 
-    const firstNftId = "1"
-    const secondNftId = "2"
+    const firstNftId = 1n
+    const secondNftId = 2n
     const price = parseEther("1")
 
-    const listingFor = async (nftId: string): Promise<CreateOrderInput> => ({
-      startTime: "0",
+    const listingFor = (nftId: bigint): CreateOrderInput => ({
+      startTime: 0n,
       offer: [
         {
           itemType: ItemType.ERC721,
-          token: await fixture.testErc721.getAddress(),
+          token: fixture.testErc721.address,
           identifier: nftId,
         },
       ],
-      consideration: [
-        { amount: price.toString(), recipient: await offerer.getAddress() },
-      ],
+      consideration: [{ amount: price, recipient: offerer }],
     })
 
     beforeEach(async () => {
-      const { ethers, seaport, testErc721 } = fixture
-      ;[offerer, , fulfiller] = await ethers.getSigners()
+      const { accounts, seaport, testErc721 } = fixture
+      ;[offerer, , fulfiller] = accounts
 
-      await testErc721.mint(await offerer.getAddress(), firstNftId)
-      await testErc721.mint(await offerer.getAddress(), secondNftId)
+      await testErc721.write.mint([offerer, firstNftId])
+      await testErc721.write.mint([offerer, secondNftId])
 
       firstOrder = await (
-        await seaport.createOrder(await listingFor(firstNftId))
+        await seaport.createOrder(listingFor(firstNftId))
       ).executeAllActions()
       secondOrder = await (
-        await seaport.createOrder(await listingFor(secondNftId))
+        await seaport.createOrder(listingFor(secondNftId))
       ).executeAllActions()
     })
 
     it("drops a cancelled order and still fulfills the other", async () => {
-      const { seaport, testErc721 } = fixture
+      const { seaport, publicClient, testErc721 } = fixture
 
-      await (
-        await seaport
-          .cancelOrders([firstOrder.parameters], await offerer.getAddress())
-          .transact()
-      ).wait()
+      await publicClient.waitForTransactionReceipt({
+        hash: await seaport
+          .cancelOrders([firstOrder.parameters], { account: offerer })
+          .transact(),
+      })
 
       const { actions } = await seaport.fulfillOrders({
         fulfillOrderDetails: [{ order: firstOrder }, { order: secondOrder }],
-        accountAddress: await fulfiller.getAddress(),
+        account: fulfiller,
       })
 
       const fulfillAction = actions[actions.length - 1]
@@ -67,88 +64,80 @@ describeWithFixture(
         await fulfillAction.transactionMethods.buildTransaction()
       expect(transaction.value).to.eq(price)
 
-      await (await fulfillAction.transactionMethods.transact()).wait()
+      await publicClient.waitForTransactionReceipt({
+        hash: await fulfillAction.transactionMethods.transact(),
+      })
 
-      expect(await testErc721.ownerOf(secondNftId)).to.eq(
-        await fulfiller.getAddress(),
-      )
-      expect(await testErc721.ownerOf(firstNftId)).to.eq(
-        await offerer.getAddress(),
-      )
+      expect(await testErc721.read.ownerOf([secondNftId])).to.eq(fulfiller)
+      expect(await testErc721.read.ownerOf([firstNftId])).to.eq(offerer)
     })
 
     it("drops an already filled order and still fulfills the other", async () => {
-      const { seaport, testErc721 } = fixture
+      const { seaport, publicClient, testErc721 } = fixture
 
       await (
         await seaport.fulfillOrder({
           order: firstOrder,
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
         })
       ).executeAllActions()
 
       const { actions } = await seaport.fulfillOrders({
         fulfillOrderDetails: [{ order: firstOrder }, { order: secondOrder }],
-        accountAddress: await fulfiller.getAddress(),
+        account: fulfiller,
       })
 
-      await (
-        await actions[actions.length - 1].transactionMethods.transact()
-      ).wait()
+      await publicClient.waitForTransactionReceipt({
+        hash: await actions[actions.length - 1].transactionMethods.transact(),
+      })
 
-      expect(await testErc721.ownerOf(secondNftId)).to.eq(
-        await fulfiller.getAddress(),
-      )
+      expect(await testErc721.read.ownerOf([secondNftId])).to.eq(fulfiller)
     })
 
     // Seaport skips an order whose endTime has passed, the same way it skips a
     // cancelled one, so an expired order must not hold the rest of the batch
     // to its offerer's balance or to the fulfiller paying for it.
-    const expiredListing = async (nftId: string, token?: string) => {
-      const { ethers, seaport } = fixture
-      const latest = await ethers.provider.getBlock("latest")
-      const endTime = latest!.timestamp + 1000
+    const expiredListing = async (nftId: bigint, token?: Address) => {
+      const { publicClient, testClient, seaport } = fixture
+      const latest = await publicClient.getBlock({ blockTag: "latest" })
+      const endTime = latest.timestamp + 1000n
 
       const order = await (
         await seaport.createOrder({
-          ...(await listingFor(nftId)),
-          endTime: endTime.toString(),
+          ...listingFor(nftId),
+          endTime,
           consideration: [
             {
-              amount: price.toString(),
+              amount: price,
               token,
-              recipient: await offerer.getAddress(),
+              recipient: offerer,
             },
           ],
         })
       ).executeAllActions()
 
-      await ethers.provider.send("evm_setNextBlockTimestamp", [endTime + 1])
-      await ethers.provider.send("evm_mine", [])
+      await testClient.setNextBlockTimestamp({ timestamp: endTime + 1n })
+      await testClient.mine({ blocks: 1 })
 
       return order
     }
 
     it("drops an expired order whose offerer no longer holds the item", async () => {
-      const { seaport, testErc721, ethers } = fixture
-      const expiredNftId = "3"
-      await testErc721.mint(await offerer.getAddress(), expiredNftId)
+      const { seaport, publicClient, testErc721, accounts } = fixture
+      const expiredNftId = 3n
+      await testErc721.write.mint([offerer, expiredNftId])
 
       const expiredOrder = await expiredListing(expiredNftId)
 
       // The listing lapsed, so the seller moved the token on.
-      const [, , , elsewhere] = await ethers.getSigners()
-      await testErc721
-        .connect(offerer)
-        .transferFrom(
-          await offerer.getAddress(),
-          await elsewhere.getAddress(),
-          expiredNftId,
-        )
+      const [, , , elsewhere] = accounts
+      await testErc721.write.transferFrom([offerer, elsewhere, expiredNftId], {
+        account: offerer,
+      })
 
       const { actions } = await seaport.fulfillOrders({
         fulfillOrderDetails: [{ order: expiredOrder }, { order: secondOrder }],
-        accountAddress: await fulfiller.getAddress(),
+        account: fulfiller,
       })
 
       const fulfillAction = actions[actions.length - 1]
@@ -156,70 +145,67 @@ describeWithFixture(
         await fulfillAction.transactionMethods.buildTransaction()
       expect(transaction.value).to.eq(price)
 
-      await (await fulfillAction.transactionMethods.transact()).wait()
+      await publicClient.waitForTransactionReceipt({
+        hash: await fulfillAction.transactionMethods.transact(),
+      })
 
-      expect(await testErc721.ownerOf(secondNftId)).to.eq(
-        await fulfiller.getAddress(),
-      )
+      expect(await testErc721.read.ownerOf([secondNftId])).to.eq(fulfiller)
     })
 
     it("does not count an expired order against the fulfiller's balance", async () => {
-      const { seaport, testErc721, testErc20 } = fixture
-      const token = await testErc20.getAddress()
-      const expiredNftId = "3"
-      const liveNftId = "4"
-      await testErc721.mint(await offerer.getAddress(), expiredNftId)
-      await testErc721.mint(await offerer.getAddress(), liveNftId)
+      const { seaport, publicClient, testErc721, testErc20 } = fixture
+      const token = testErc20.address
+      const expiredNftId = 3n
+      const liveNftId = 4n
+      await testErc721.write.mint([offerer, expiredNftId])
+      await testErc721.write.mint([offerer, liveNftId])
 
       const expiredOrder = await expiredListing(expiredNftId, token)
       const liveOrder = await (
         await seaport.createOrder({
-          ...(await listingFor(liveNftId)),
+          ...listingFor(liveNftId),
           consideration: [
             {
-              amount: price.toString(),
+              amount: price,
               token,
-              recipient: await offerer.getAddress(),
+              recipient: offerer,
             },
           ],
         })
       ).executeAllActions()
 
       // Enough for the live order, not for both.
-      await testErc20.mint(await fulfiller.getAddress(), price)
+      await testErc20.write.mint([fulfiller, price])
 
       const { executeAllActions } = await seaport.fulfillOrders({
         fulfillOrderDetails: [{ order: expiredOrder }, { order: liveOrder }],
-        accountAddress: await fulfiller.getAddress(),
+        account: fulfiller,
       })
 
-      await (await executeAllActions()).wait()
+      await publicClient.waitForTransactionReceipt({
+        hash: await executeAllActions(),
+      })
 
-      expect(await testErc721.ownerOf(liveNftId)).to.eq(
-        await fulfiller.getAddress(),
-      )
-      expect(await testErc721.ownerOf(expiredNftId)).to.eq(
-        await offerer.getAddress(),
-      )
-      expect(await testErc20.balanceOf(await fulfiller.getAddress())).to.eq(0n)
+      expect(await testErc721.read.ownerOf([liveNftId])).to.eq(fulfiller)
+      expect(await testErc721.read.ownerOf([expiredNftId])).to.eq(offerer)
+      expect(await testErc20.read.balanceOf([fulfiller])).to.eq(0n)
     })
 
     it("still reports when nothing in the batch can be filled", async () => {
-      const { seaport } = fixture
+      const { seaport, publicClient } = fixture
 
-      await (
-        await seaport
-          .cancelOrders(
-            [firstOrder.parameters, secondOrder.parameters],
-            await offerer.getAddress(),
-          )
-          .transact()
-      ).wait()
+      await publicClient.waitForTransactionReceipt({
+        hash: await seaport
+          .cancelOrders([firstOrder.parameters, secondOrder.parameters], {
+            account: offerer,
+          })
+          .transact(),
+      })
 
       await expect(
         seaport.fulfillOrders({
           fulfillOrderDetails: [{ order: firstOrder }, { order: secondOrder }],
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
         }),
       ).to.be.rejectedWith("None of the orders can be fulfilled")
     })

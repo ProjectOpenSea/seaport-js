@@ -1,13 +1,16 @@
 import {
-  type BigNumberish,
+  type Address,
+  bytesToHex,
   concat,
-  ethers,
-  hexlify,
+  type Hex,
+  hexToBigInt,
+  isAddressEqual,
   keccak256,
-  randomBytes,
-  toBeHex,
-  toUtf8Bytes,
-} from "ethers"
+  pad,
+  slice,
+  stringToHex,
+  zeroAddress,
+} from "viem"
 import { ItemType, ONE_HUNDRED_PERCENT_BP } from "../constants"
 import type {
   ConsiderationItem,
@@ -23,8 +26,10 @@ import { gcd } from "./gcd"
 import { getMaximumSizeForOrder, isCurrencyItem } from "./item"
 import { MerkleTree } from "./merkletree"
 
-const multiplyBasisPoints = (amount: BigNumberish, basisPoints: BigNumberish) =>
-  (BigInt(amount) * BigInt(basisPoints)) / ONE_HUNDRED_PERCENT_BP
+const multiplyBasisPoints = (amount: bigint, basisPoints: number) =>
+  (amount * BigInt(basisPoints)) / ONE_HUNDRED_PERCENT_BP
+
+const isNativeToken = (token: Address) => isAddressEqual(token, zeroAddress)
 
 const deepFreeze = <T>(value: T): T => {
   if (value === null || typeof value !== "object" || Object.isFrozen(value)) {
@@ -65,16 +70,16 @@ export const feeToConsiderationItem = ({
   baseEndAmount = baseAmount,
 }: {
   fee: Fee
-  token: string
-  baseAmount: BigNumberish
-  baseEndAmount?: BigNumberish
+  token: Address
+  baseAmount: bigint
+  baseEndAmount?: bigint
 }): ConsiderationItem => {
   return {
-    itemType: token === ethers.ZeroAddress ? ItemType.NATIVE : ItemType.ERC20,
+    itemType: isNativeToken(token) ? ItemType.NATIVE : ItemType.ERC20,
     token,
-    identifierOrCriteria: "0",
-    startAmount: multiplyBasisPoints(baseAmount, fee.basisPoints).toString(),
-    endAmount: multiplyBasisPoints(baseEndAmount, fee.basisPoints).toString(),
+    identifierOrCriteria: 0n,
+    startAmount: multiplyBasisPoints(baseAmount, fee.basisPoints),
+    endAmount: multiplyBasisPoints(baseEndAmount, fee.basisPoints),
     recipient: fee.recipient,
   }
 }
@@ -118,16 +123,11 @@ export const deductFees = <T extends Item>(
   return items.map(item => ({
     ...item,
     startAmount: isCurrencyItem(item)
-      ? (
-          BigInt(item.startAmount) -
-          multiplyBasisPoints(item.startAmount, totalBasisPoints)
-        ).toString()
+      ? item.startAmount -
+        multiplyBasisPoints(item.startAmount, totalBasisPoints)
       : item.startAmount,
     endAmount: isCurrencyItem(item)
-      ? (
-          BigInt(item.endAmount) -
-          multiplyBasisPoints(item.endAmount, totalBasisPoints)
-        ).toString()
+      ? item.endAmount - multiplyBasisPoints(item.endAmount, totalBasisPoints)
       : item.endAmount,
   }))
 }
@@ -147,22 +147,23 @@ export const mapInputItemToOfferItem = (item: CreateInputItem): OfferItem => {
             ? ItemType.ERC721_WITH_CRITERIA
             : ItemType.ERC1155_WITH_CRITERIA,
         token: item.token,
-        identifierOrCriteria: root,
-        startAmount: item.amount ?? "1",
-        endAmount: item.endAmount ?? item.amount ?? "1",
+        identifierOrCriteria: hexToBigInt(root),
+        startAmount: item.amount ?? 1n,
+        endAmount: item.endAmount ?? item.amount ?? 1n,
       }
     }
 
     if ("amount" in item || "endAmount" in item) {
+      const { amount, endAmount } = item as {
+        amount: bigint
+        endAmount?: bigint
+      }
       return {
         itemType: item.itemType,
         token: item.token,
-        // prevent undefined for fungible items
-        identifierOrCriteria: item.identifier ?? "0",
-        // @ts-expect-error - amount exists on fungible items
-        startAmount: item.amount,
-        // @ts-expect-error - amount/endAmount exists on fungible items
-        endAmount: item.endAmount ?? item.amount ?? "1",
+        identifierOrCriteria: item.identifier,
+        startAmount: amount,
+        endAmount: endAmount ?? amount ?? 1n,
       }
     }
 
@@ -170,19 +171,17 @@ export const mapInputItemToOfferItem = (item: CreateInputItem): OfferItem => {
       itemType: item.itemType,
       token: item.token,
       identifierOrCriteria: item.identifier,
-      startAmount: "1",
-      endAmount: "1",
+      startAmount: 1n,
+      endAmount: 1n,
     }
   }
 
   // Item is a currency
+  const token = item.token ?? zeroAddress
   return {
-    itemType:
-      item.token && item.token !== ethers.ZeroAddress
-        ? ItemType.ERC20
-        : ItemType.NATIVE,
-    token: item.token ?? ethers.ZeroAddress,
-    identifierOrCriteria: "0",
+    itemType: isNativeToken(token) ? ItemType.NATIVE : ItemType.ERC20,
+    token,
+    identifierOrCriteria: 0n,
     startAmount: item.amount,
     endAmount: item.endAmount ?? item.amount,
   }
@@ -198,7 +197,7 @@ export const areAllCurrenciesSame = ({
   return currencies.every(
     ({ itemType, token }) =>
       itemType === currencies[0].itemType &&
-      token.toLowerCase() === currencies[0].token.toLowerCase(),
+      isAddressEqual(token, currencies[0].token),
   )
 }
 
@@ -213,8 +212,8 @@ export const totalItemsAmount = <T extends OfferItem>(items: T[]) => {
         { startAmount: totalStartAmount, endAmount: totalEndAmount },
         { startAmount, endAmount },
       ) => ({
-        startAmount: totalStartAmount + BigInt(startAmount),
-        endAmount: totalEndAmount + BigInt(endAmount),
+        startAmount: totalStartAmount + startAmount,
+        endAmount: totalEndAmount + endAmount,
       }),
       {
         startAmount: 0n,
@@ -248,12 +247,8 @@ export const mapOrderAmountsFromFilledStatus = (
           item.startAmount,
           remainingUnits,
           totalSize,
-        ).toString(),
-        endAmount: multiplyDivision(
-          item.endAmount,
-          remainingUnits,
-          totalSize,
-        ).toString(),
+        ),
+        endAmount: multiplyDivision(item.endAmount, remainingUnits, totalSize),
       })),
       consideration: order.parameters.consideration.map(item => ({
         ...item,
@@ -261,12 +256,8 @@ export const mapOrderAmountsFromFilledStatus = (
           item.startAmount,
           remainingUnits,
           totalSize,
-        ).toString(),
-        endAmount: multiplyDivision(
-          item.endAmount,
-          remainingUnits,
-          totalSize,
-        ).toString(),
+        ),
+        endAmount: multiplyDivision(item.endAmount, remainingUnits, totalSize),
       })),
     },
     signature: order.signature,
@@ -274,10 +265,10 @@ export const mapOrderAmountsFromFilledStatus = (
 }
 
 const multiplyDivision = (
-  amount: BigNumberish,
-  numerator: BigNumberish,
-  denominator: BigNumberish,
-) => (BigInt(amount) * BigInt(numerator)) / BigInt(denominator)
+  amount: bigint,
+  numerator: bigint,
+  denominator: bigint,
+) => (amount * numerator) / denominator
 
 /**
  * Scales a tip by the fraction of the order being filled, the way Seaport will.
@@ -290,13 +281,13 @@ const multiplyDivision = (
  * succeed, so name the problem instead.
  */
 const scaleTipAmount = (
-  amount: BigNumberish,
+  amount: bigint,
   numerator: bigint,
   denominator: bigint,
 ) => {
   const scaled = multiplyDivision(amount, numerator, denominator)
 
-  if (scaled * denominator !== BigInt(amount) * numerator) {
+  if (scaled * denominator !== amount * numerator) {
     const divisor = denominator / gcd(numerator, denominator)
     throw new Error(
       `Tip amount ${amount} cannot be scaled to this fill (${numerator}/${denominator} of the order): Seaport scales tips by the fill fraction and reverts with InexactFraction when it does not divide evenly. Use a tip amount that is a multiple of ${divisor}.`,
@@ -314,9 +305,9 @@ const scaleTipAmount = (
  */
 export const mapOrderAmountsFromUnitsToFill = (
   order: Order,
-  { unitsToFill, totalSize }: { unitsToFill: BigNumberish; totalSize: bigint },
+  { unitsToFill, totalSize }: { unitsToFill: bigint; totalSize: bigint },
 ): Order => {
-  const unitsToFillBn = BigInt(unitsToFill)
+  const unitsToFillBn = unitsToFill
 
   if (unitsToFillBn <= 0n) {
     throw new Error("Units to fill must be greater than 0")
@@ -337,12 +328,8 @@ export const mapOrderAmountsFromUnitsToFill = (
           item.startAmount,
           unitsToFillBn,
           totalSize,
-        ).toString(),
-        endAmount: multiplyDivision(
-          item.endAmount,
-          unitsToFillBn,
-          totalSize,
-        ).toString(),
+        ),
+        endAmount: multiplyDivision(item.endAmount, unitsToFillBn, totalSize),
       })),
       consideration: order.parameters.consideration.map(item => ({
         ...item,
@@ -350,12 +337,8 @@ export const mapOrderAmountsFromUnitsToFill = (
           item.startAmount,
           unitsToFillBn,
           totalSize,
-        ).toString(),
-        endAmount: multiplyDivision(
-          item.endAmount,
-          unitsToFillBn,
-          totalSize,
-        ).toString(),
+        ),
+        endAmount: multiplyDivision(item.endAmount, unitsToFillBn, totalSize),
       })),
     },
     signature: order.signature,
@@ -364,10 +347,10 @@ export const mapOrderAmountsFromUnitsToFill = (
 
 export function mapTipAmountsFromUnitsToFill(
   tips: ConsiderationItem[],
-  unitsToFill: BigNumberish,
+  unitsToFill: bigint,
   totalSize: bigint,
 ): ConsiderationItem[] {
-  const unitsToFillBn = BigInt(unitsToFill)
+  const unitsToFillBn = unitsToFill
 
   if (unitsToFillBn <= 0n) {
     throw new Error("Units to fill must be greater than 0")
@@ -375,16 +358,8 @@ export function mapTipAmountsFromUnitsToFill(
 
   return tips.map(tip => ({
     ...tip,
-    startAmount: scaleTipAmount(
-      tip.startAmount,
-      unitsToFillBn,
-      totalSize,
-    ).toString(),
-    endAmount: scaleTipAmount(
-      tip.endAmount,
-      unitsToFillBn,
-      totalSize,
-    ).toString(),
+    startAmount: scaleTipAmount(tip.startAmount, unitsToFillBn, totalSize),
+    endAmount: scaleTipAmount(tip.endAmount, unitsToFillBn, totalSize),
   }))
 }
 
@@ -402,40 +377,18 @@ export function mapTipAmountsFromFilledStatus(
 
   return tips.map(tip => ({
     ...tip,
-    startAmount: scaleTipAmount(
-      tip.startAmount,
-      remainingUnits,
-      totalSize,
-    ).toString(),
-    endAmount: scaleTipAmount(
-      tip.endAmount,
-      remainingUnits,
-      totalSize,
-    ).toString(),
+    startAmount: scaleTipAmount(tip.startAmount, remainingUnits, totalSize),
+    endAmount: scaleTipAmount(tip.endAmount, remainingUnits, totalSize),
   }))
 }
 
-export const generateRandomSalt = (domain?: string) => {
-  if (domain) {
-    // Width the hex to a full 32 bytes. `concat` already produces 32 bytes, but
-    // an unwidthed `toBeHex` re-encodes the value as a number and drops leading
-    // zero bytes, so a domain whose hash starts with 0x00 -- roughly one in 256
-    // -- would yield a 31-byte salt whose first four bytes read as the tag
-    // shifted a byte left, leaving the domain unrecoverable from the salt.
-    return toBeHex(
-      concat([
-        keccak256(toUtf8Bytes(domain)).slice(0, 10),
-        Uint8Array.from(Array(20).fill(0)),
-        randomBytes(8),
-      ]),
-      32,
-    )
-  }
-  // `Buffer` is a Node global that browser bundlers do not polyfill by default,
-  // and this branch is on the hot path: opensea-sdk calls generateRandomSalt()
-  // with no domain when it builds a private-listing counter order. Build the
-  // same 24 zero bytes plus 8 random bytes out of ethers primitives instead.
-  return hexlify(concat([new Uint8Array(24), randomBytes(8)]))
+/**
+ * A random salt for a new order. With a domain, the first four bytes are the
+ * domain's tag (the first four bytes of its keccak256), so the order can be
+ * attributed to it; the last eight bytes are random either way.
+ */
+export const generateRandomSalt = (domain?: string): bigint => {
+  const random = bytesToHex(crypto.getRandomValues(new Uint8Array(8)))
+  const tag: Hex = domain ? slice(keccak256(stringToHex(domain)), 0, 4) : "0x"
+  return hexToBigInt(concat([pad(tag, { dir: "right", size: 24 }), random]))
 }
-
-export const shouldUseMatchForFulfill = () => true

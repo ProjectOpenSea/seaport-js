@@ -1,6 +1,5 @@
 import { expect } from "chai"
-import type { JsonRpcSigner } from "ethers"
-import { parseEther, ZeroHash } from "ethers"
+import { type Address, parseEther, zeroHash } from "viem"
 import { ItemType, OrderType } from "../src/constants"
 import type { OrderWithCounter } from "../src/types"
 import { describeWithFixture } from "./utils/setup"
@@ -8,41 +7,39 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user I want a clear error when I ask for part of an order that cannot be split",
   fixture => {
-    let offerer: JsonRpcSigner
-    let secondOfferer: JsonRpcSigner
-    let fulfiller: JsonRpcSigner
+    let offerer: Address
+    let secondOfferer: Address
+    let fulfiller: Address
     let order: OrderWithCounter
     let otherOrder: OrderWithCounter
 
-    const nftId = "1"
-    const totalUnits = 10
+    const nftId = 1n
+    const totalUnits = 10n
     const price = parseEther("10")
 
     beforeEach(async () => {
-      const { ethers, seaport, testErc1155, testErc721 } = fixture
-      ;[offerer, secondOfferer, fulfiller] = await ethers.getSigners()
+      const { accounts, seaport, testErc1155, testErc721 } = fixture
+      ;[offerer, secondOfferer, fulfiller] = accounts
 
-      await testErc1155.mint(offerer.address, nftId, totalUnits)
-      await testErc721.mint(secondOfferer.address, nftId)
+      await testErc1155.write.mint([offerer, nftId, totalUnits])
+      await testErc721.write.mint([secondOfferer, nftId])
 
       // No allowPartialFills, so the order is FULL_OPEN.
       order = await (
         await seaport.createOrder(
           {
-            startTime: "0",
+            startTime: 0n,
             offer: [
               {
                 itemType: ItemType.ERC1155,
-                token: await testErc1155.getAddress(),
+                token: testErc1155.address,
                 identifier: nftId,
-                amount: String(totalUnits),
+                amount: totalUnits,
               },
             ],
-            consideration: [
-              { amount: price.toString(), recipient: offerer.address },
-            ],
+            consideration: [{ amount: price, recipient: offerer }],
           },
-          offerer.address,
+          { account: offerer },
         )
       ).executeAllActions()
       expect(order.parameters.orderType).to.eq(OrderType.FULL_OPEN)
@@ -50,22 +47,22 @@ describeWithFixture(
       otherOrder = await (
         await seaport.createOrder(
           {
-            startTime: "0",
+            startTime: 0n,
             offer: [
               {
                 itemType: ItemType.ERC721,
-                token: await testErc721.getAddress(),
+                token: testErc721.address,
                 identifier: nftId,
               },
             ],
             consideration: [
               {
-                amount: parseEther("1").toString(),
-                recipient: secondOfferer.address,
+                amount: parseEther("1"),
+                recipient: secondOfferer,
               },
             ],
           },
-          secondOfferer.address,
+          { account: secondOfferer },
         )
       ).executeAllActions()
     })
@@ -74,23 +71,22 @@ describeWithFixture(
       const { seaportContract } = fixture
 
       await expect(
-        seaportContract.connect(fulfiller).fulfillAdvancedOrder(
-          {
-            parameters: order.parameters,
-            numerator: 1,
-            denominator: 2,
-            signature: order.signature,
-            extraData: "0x",
-          },
-          [],
-          ZeroHash,
-          fulfiller.address,
-          { value: parseEther("5") },
+        seaportContract.simulate.fulfillAdvancedOrder(
+          [
+            {
+              parameters: order.parameters,
+              numerator: 1n,
+              denominator: 2n,
+              signature: order.signature,
+              extraData: "0x",
+            },
+            [],
+            zeroHash,
+            fulfiller,
+          ],
+          { account: fulfiller, value: parseEther("5") },
         ),
-      ).to.be.revertedWithCustomError(
-        seaportContract,
-        "PartialFillsNotEnabledForOrder",
-      )
+      ).to.be.revertedWithCustomError("PartialFillsNotEnabledForOrder")
     })
 
     it("rejects unitsToFill short of the whole order in fulfillOrder", async () => {
@@ -99,8 +95,8 @@ describeWithFixture(
       await expect(
         seaport.fulfillOrder({
           order,
-          unitsToFill: 5,
-          accountAddress: fulfiller.address,
+          unitsToFill: 5n,
+          account: fulfiller,
         }),
       ).to.be.rejectedWith(
         "Cannot fill 5 of 10 units: this order does not allow partial fills, so it can only be filled whole.",
@@ -113,10 +109,10 @@ describeWithFixture(
       await expect(
         seaport.fulfillOrders({
           fulfillOrderDetails: [
-            { order, unitsToFill: 5 },
+            { order, unitsToFill: 5n },
             { order: otherOrder },
           ],
-          accountAddress: fulfiller.address,
+          account: fulfiller,
         }),
       ).to.be.rejectedWith(
         "Cannot fill 5 of 10 units: this order does not allow partial fills, so it can only be filled whole.",
@@ -124,12 +120,12 @@ describeWithFixture(
     })
 
     it("still fills the whole order when unitsToFill asks for all of it", async () => {
-      const { seaport, testErc1155 } = fixture
+      const { seaport, publicClient, testErc1155 } = fixture
 
       const { actions } = await seaport.fulfillOrder({
         order,
         unitsToFill: totalUnits,
-        accountAddress: fulfiller.address,
+        account: fulfiller,
       })
       const fulfillAction = actions[actions.length - 1]
 
@@ -137,22 +133,24 @@ describeWithFixture(
         await fulfillAction.transactionMethods.buildTransaction()
       expect(transaction.value).to.eq(price)
 
-      await (await fulfillAction.transactionMethods.transact()).wait()
+      await publicClient.waitForTransactionReceipt({
+        hash: await fulfillAction.transactionMethods.transact(),
+      })
 
-      expect(await testErc1155.balanceOf(fulfiller.address, nftId)).to.eq(
-        BigInt(totalUnits),
+      expect(await testErc1155.read.balanceOf([fulfiller, nftId])).to.eq(
+        totalUnits,
       )
     })
 
     it("still fills the whole order next to another one in fulfillOrders", async () => {
-      const { seaport, testErc1155, testErc721 } = fixture
+      const { seaport, publicClient, testErc1155, testErc721 } = fixture
 
       const { actions } = await seaport.fulfillOrders({
         fulfillOrderDetails: [
           { order, unitsToFill: totalUnits },
           { order: otherOrder },
         ],
-        accountAddress: fulfiller.address,
+        account: fulfiller,
       })
       const fulfillAction = actions[actions.length - 1]
 
@@ -160,12 +158,14 @@ describeWithFixture(
         await fulfillAction.transactionMethods.buildTransaction()
       expect(transaction.value).to.eq(price + parseEther("1"))
 
-      await (await fulfillAction.transactionMethods.transact()).wait()
+      await publicClient.waitForTransactionReceipt({
+        hash: await fulfillAction.transactionMethods.transact(),
+      })
 
-      expect(await testErc1155.balanceOf(fulfiller.address, nftId)).to.eq(
-        BigInt(totalUnits),
+      expect(await testErc1155.read.balanceOf([fulfiller, nftId])).to.eq(
+        totalUnits,
       )
-      expect(await testErc721.ownerOf(nftId)).to.eq(fulfiller.address)
+      expect(await testErc721.read.ownerOf([nftId])).to.eq(fulfiller)
     })
   },
 )

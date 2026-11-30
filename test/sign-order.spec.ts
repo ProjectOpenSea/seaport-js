@@ -1,14 +1,18 @@
 import { expect } from "chai"
 import {
-  AbiCoder,
+  type Address,
   concat,
-  dataLength,
+  encodeAbiParameters,
+  getContract,
+  type Hex,
   keccak256,
+  parseAbiParameters,
   parseEther,
-  Wallet,
-  ZeroAddress,
-  ZeroHash,
-} from "ethers"
+  size,
+  zeroAddress,
+  zeroHash,
+} from "viem"
+import { generatePrivateKey, privateKeyToAddress, sign } from "viem/accounts"
 import { ItemType, MAX_INT, NO_CONDUIT, OrderType } from "../src/constants"
 import { Seaport } from "../src/seaport"
 import type {
@@ -18,61 +22,62 @@ import type {
   OrderComponents,
 } from "../src/types"
 import { generateRandomSalt } from "../src/utils/order"
+import { TestERC1271TwoOwnerWallet } from "./utils/artifacts"
 import { describeWithFixture } from "./utils/setup"
-import { WrappedDigestSigner } from "./utils/wrapped-digest-signer"
+import { wrappedDigestAccount } from "./utils/wrapped-digest-signer"
 
 describeWithFixture("As a user I want to sign an order", fixture => {
   it("should be a valid order", async () => {
-    const { seaportContract, seaport, testErc721, ethers } = fixture
-    const [offerer, zone, randomSigner] = await ethers.getSigners()
+    const { seaportContract, seaport, testErc721, accounts } = fixture
+    const [offerer, zone, randomSigner] = accounts
 
-    const startTime = 0
+    const startTime = 0n
     const endTime = MAX_INT
     const salt = generateRandomSalt()
-    const nftId = "0"
+    const nftId = 0n
 
     const offer: OfferItem[] = [
       {
         itemType: ItemType.ERC721,
-        token: await testErc721.getAddress(),
+        token: testErc721.address,
         identifierOrCriteria: nftId,
-        startAmount: "1",
-        endAmount: "1",
+        startAmount: 1n,
+        endAmount: 1n,
       },
     ]
 
     const considerationData: ConsiderationItem[] = [
       {
         itemType: ItemType.NATIVE,
-        token: ZeroAddress,
-        startAmount: parseEther("10").toString(),
-        endAmount: parseEther("10").toString(),
-        recipient: await offerer.getAddress(),
-        identifierOrCriteria: "0",
+        token: zeroAddress,
+        startAmount: parseEther("10"),
+        endAmount: parseEther("10"),
+        recipient: offerer,
+        identifierOrCriteria: 0n,
       },
       {
         itemType: ItemType.NATIVE,
-        token: ZeroAddress,
-        startAmount: parseEther("1").toString(),
-        endAmount: parseEther("1").toString(),
-        recipient: await zone.getAddress(),
-        identifierOrCriteria: "0",
+        token: zeroAddress,
+        startAmount: parseEther("1"),
+        endAmount: parseEther("1"),
+        recipient: zone,
+        identifierOrCriteria: 0n,
       },
     ]
 
-    const counter = await seaportContract.getCounter(await offerer.getAddress())
+    const counter = await seaportContract.read.getCounter([offerer])
 
-    const orderComponents = {
-      offerer: await offerer.getAddress(),
-      zone: ZeroAddress,
+    const orderComponents: OrderComponents = {
+      offerer,
+      zone: zeroAddress,
       offer,
       consideration: considerationData,
       orderType: OrderType.FULL_OPEN,
-      totalOriginalConsiderationItems: considerationData.length,
+      totalOriginalConsiderationItems: BigInt(considerationData.length),
       salt,
       startTime,
       endTime,
-      zoneHash: ZeroHash,
+      zoneHash: zeroHash,
       conduitKey: NO_CONDUIT,
       counter,
     }
@@ -82,15 +87,18 @@ describeWithFixture("As a user I want to sign an order", fixture => {
     const order = {
       parameters: {
         ...orderComponents,
-        totalOriginalConsiderationItems: orderComponents.consideration.length,
+        totalOriginalConsiderationItems: BigInt(
+          orderComponents.consideration.length,
+        ),
       },
       signature,
     }
 
     // Use a random address to verify that the signature is valid
-    const isValid = await seaportContract
-      .connect(randomSigner)
-      .validate.staticCall([order])
+    const { result: isValid } = await seaportContract.simulate.validate(
+      [[order]],
+      { account: randomSigner },
+    )
 
     expect(isValid).to.be.true
   })
@@ -100,85 +108,82 @@ describeWithFixture(
   "As a contract wallet I want my signature kept as my wallet produced it",
   fixture => {
     const orderComponentsFor = async (
-      offerer: string,
+      offerer: Address,
     ): Promise<OrderComponents> => {
       const { seaportContract, testErc721 } = fixture
 
       return {
         offerer,
-        zone: ZeroAddress,
+        zone: zeroAddress,
         offer: [
           {
             itemType: ItemType.ERC721,
-            token: await testErc721.getAddress(),
-            identifierOrCriteria: "0",
-            startAmount: "1",
-            endAmount: "1",
+            token: testErc721.address,
+            identifierOrCriteria: 0n,
+            startAmount: 1n,
+            endAmount: 1n,
           },
         ],
         consideration: [
           {
             itemType: ItemType.NATIVE,
-            token: ZeroAddress,
-            identifierOrCriteria: "0",
-            startAmount: parseEther("10").toString(),
-            endAmount: parseEther("10").toString(),
+            token: zeroAddress,
+            identifierOrCriteria: 0n,
+            startAmount: parseEther("10"),
+            endAmount: parseEther("10"),
             recipient: offerer,
           },
         ],
         orderType: OrderType.FULL_OPEN,
-        totalOriginalConsiderationItems: 1,
+        totalOriginalConsiderationItems: 1n,
         salt: generateRandomSalt(),
-        startTime: "0",
-        endTime: MAX_INT.toString(),
-        zoneHash: ZeroHash,
+        startTime: 0n,
+        endTime: MAX_INT,
+        zoneHash: zeroHash,
         conduitKey: NO_CONDUIT,
-        counter: (await seaportContract.getCounter(offerer)).toString(),
+        counter: await seaportContract.read.getCounter([offerer]),
       }
     }
 
-    const seaportSigningWith = async (signer: WrappedDigestSigner) =>
-      new Seaport(signer as any, {
-        overrides: {
-          contractAddress: await fixture.seaportContract.getAddress(),
-        },
+    // The wrapped digest account is passed as each call's `account`, so the
+    // instance itself only needs to point at the test Seaport.
+    const seaportForSigning = () =>
+      new Seaport({
+        publicClient: fixture.publicClient,
+        walletClient: fixture.walletClient,
+        seaportAddress: fixture.seaportContract.address,
       })
 
     // Any wallet-specific hash will do: what matters is that the owner did not
     // sign the order digest itself, so the signature does not recover to the
     // offerer.
-    const wrapDigest = (digest: string) => keccak256(digest)
+    const wrapDigest = (digest: Hex) => keccak256(digest)
 
     it("leaves a 65 byte signature that is not the offerer's ECDSA signature untouched", async () => {
-      const { ethers } = fixture
-      const offerer = Wallet.createRandom().address
-      const signer = new WrappedDigestSigner(
-        Wallet.createRandom().privateKey,
-        ethers.provider as any,
-        wrapDigest,
-      )
+      const offerer = privateKeyToAddress(generatePrivateKey())
+      const signer = wrappedDigestAccount(generatePrivateKey(), wrapDigest)
 
-      const signature = await (await seaportSigningWith(signer)).signOrder(
+      const signature = await seaportForSigning().signOrder(
         await orderComponentsFor(offerer),
+        { account: signer },
       )
 
-      expect(dataLength(signature)).to.eq(65)
+      expect(size(signature)).to.eq(65)
       expect(signature).to.eq(signer.lastSignature)
     })
 
     it("returns a signature whose v the ECDSA path does not use instead of throwing", async () => {
-      const { ethers } = fixture
-      const offerer = Wallet.createRandom().address
+      const offerer = privateKeyToAddress(generatePrivateKey())
       // A Safe eth_sign owner signature carries v + 4, so 31 or 32.
-      const signer = new WrappedDigestSigner(
-        Wallet.createRandom().privateKey,
-        ethers.provider as any,
+      const signer = wrappedDigestAccount(
+        generatePrivateKey(),
         wrapDigest,
-        signature => `${signature.slice(0, -2)}1f`,
+        signature => `${signature.slice(0, -2)}1f` as Hex,
       )
 
-      const signature = await (await seaportSigningWith(signer)).signOrder(
+      const signature = await seaportForSigning().signOrder(
         await orderComponentsFor(offerer),
+        { account: signer },
       )
 
       expect(signature).to.eq(signer.lastSignature)
@@ -186,121 +191,113 @@ describeWithFixture(
     })
 
     it("leaves a signature longer than 65 bytes untouched, as before", async () => {
-      const { ethers } = fixture
-      const offerer = Wallet.createRandom().address
+      const offerer = privateKeyToAddress(generatePrivateKey())
       // A multi-owner Safe concatenates one 65 byte signature per owner (#323).
-      const signer = new WrappedDigestSigner(
-        Wallet.createRandom().privateKey,
-        ethers.provider as any,
+      const signer = wrappedDigestAccount(
+        generatePrivateKey(),
         wrapDigest,
-        signature => `${signature}${signature.slice(2)}`,
+        signature => concat([signature, signature]),
       )
 
-      const signature = await (await seaportSigningWith(signer)).signOrder(
+      const signature = await seaportForSigning().signOrder(
         await orderComponentsFor(offerer),
+        { account: signer },
       )
 
-      expect(dataLength(signature)).to.eq(130)
+      expect(size(signature)).to.eq(130)
       expect(signature).to.eq(signer.lastSignature)
     })
 
     it("leaves a contract wallet's bulk signature untouched", async () => {
-      const { ethers } = fixture
-      const offerer = Wallet.createRandom().address
-      const signer = new WrappedDigestSigner(
-        Wallet.createRandom().privateKey,
-        ethers.provider as any,
-        wrapDigest,
-      )
+      const offerer = privateKeyToAddress(generatePrivateKey())
+      const signer = wrappedDigestAccount(generatePrivateKey(), wrapDigest)
 
-      const orders = await (await seaportSigningWith(signer)).signBulkOrder([
-        await orderComponentsFor(offerer),
-        await orderComponentsFor(offerer),
-      ])
+      const orders = await seaportForSigning().signBulkOrder(
+        [await orderComponentsFor(offerer), await orderComponentsFor(offerer)],
+        { account: signer },
+      )
 
       // Two orders make a tree of height 1: signature, 3 byte key, one proof
       // element. 65 + 3 + 32 when the signature is kept as produced.
       for (const order of orders) {
-        expect(dataLength(order.signature)).to.eq(100)
+        expect(size(order.signature)).to.eq(100)
         expect(order.signature.startsWith(signer.lastSignature ?? "")).to.be
           .true
       }
     })
 
     it("still compacts the offerer's own ECDSA signature", async () => {
-      const { ethers } = fixture
-      const owner = Wallet.createRandom()
+      const ownerKey = generatePrivateKey()
+      const owner = privateKeyToAddress(ownerKey)
       // Signs the order digest directly, as an EOA does.
-      const signer = new WrappedDigestSigner(
-        owner.privateKey,
-        ethers.provider as any,
-        digest => digest,
-      )
+      const signer = wrappedDigestAccount(ownerKey, digest => digest)
 
-      const seaport = await seaportSigningWith(signer)
+      const seaport = seaportForSigning()
       const signature = await seaport.signOrder(
-        await orderComponentsFor(owner.address),
+        await orderComponentsFor(owner),
+        { account: signer },
       )
-      const [bulkOrder] = await seaport.signBulkOrder([
-        await orderComponentsFor(owner.address),
-        await orderComponentsFor(owner.address),
-      ])
+      const [bulkOrder] = await seaport.signBulkOrder(
+        [await orderComponentsFor(owner), await orderComponentsFor(owner)],
+        { account: signer },
+      )
 
-      expect(dataLength(signature)).to.eq(64)
+      expect(size(signature)).to.eq(64)
       // 64 + 3 + 32: the compact signature, the key, one proof element.
-      expect(dataLength(bulkOrder.signature)).to.eq(99)
+      expect(size(bulkOrder.signature)).to.eq(99)
     })
 
     it("rejects a bulk signature longer than 65 bytes instead of returning orders Seaport cannot verify", async () => {
-      const { ethers } = fixture
-      const offerer = Wallet.createRandom().address
+      const offerer = privateKeyToAddress(generatePrivateKey())
       // A multi-owner Safe concatenates one 65 byte signature per owner (#323).
-      const signer = new WrappedDigestSigner(
-        Wallet.createRandom().privateKey,
-        ethers.provider as any,
+      const signer = wrappedDigestAccount(
+        generatePrivateKey(),
         wrapDigest,
-        signature => `${signature}${signature.slice(2)}`,
+        signature => concat([signature, signature]),
       )
 
       await expect(
-        (await seaportSigningWith(signer)).signBulkOrder([
-          await orderComponentsFor(offerer),
-          await orderComponentsFor(offerer),
-        ]),
+        seaportForSigning().signBulkOrder(
+          [
+            await orderComponentsFor(offerer),
+            await orderComponentsFor(offerer),
+          ],
+          { account: signer },
+        ),
       ).to.be.rejectedWith(
         "Seaport only reads a 64 or 65 byte signature as a bulk order signature, but the signer returned 130 bytes",
       )
     })
 
     it("rejects the same signature when the bulk orders come from createBulkOrders", async () => {
-      const { seaportContract, testErc721, ethers } = fixture
-      const signer = new WrappedDigestSigner(
-        Wallet.createRandom().privateKey,
-        ethers.provider as any,
+      const { publicClient, walletClient, seaportContract, testErc721 } =
+        fixture
+      const signer = wrappedDigestAccount(
+        generatePrivateKey(),
         wrapDigest,
-        signature => `${signature}${signature.slice(2)}`,
+        signature => concat([signature, signature]),
       )
-      const seaport = new Seaport(signer as any, {
+      const seaport = new Seaport({
+        publicClient,
+        walletClient,
+        seaportAddress: seaportContract.address,
         balanceAndApprovalChecksOnOrderCreation: false,
-        overrides: { contractAddress: await seaportContract.getAddress() },
       })
       const input: CreateOrderInput = {
         offer: [
           {
             itemType: ItemType.ERC721,
-            token: await testErc721.getAddress(),
-            identifier: "1",
+            token: testErc721.address,
+            identifier: 1n,
           },
         ],
-        consideration: [
-          { amount: parseEther("1").toString(), recipient: signer.address },
-        ],
+        consideration: [{ amount: parseEther("1"), recipient: signer.address }],
       }
 
-      const { executeAllActions } = await seaport.createBulkOrders([
-        input,
-        input,
-      ])
+      const { executeAllActions } = await seaport.createBulkOrders(
+        [input, input],
+        { account: signer },
+      )
 
       await expect(executeAllActions()).to.be.rejectedWith(
         "Seaport only reads a 64 or 65 byte signature as a bulk order signature, but the signer returned 130 bytes",
@@ -308,97 +305,136 @@ describeWithFixture(
     })
 
     it("fills a two owner wallet's 130 byte signature as a single order and rejects it as a bulk order", async () => {
-      const { seaport, seaportContract, testErc20, testErc721, ethers } =
-        fixture
-      const [, , nftOwner] = await ethers.getSigners()
+      const {
+        seaport,
+        seaportContract,
+        testErc20,
+        testErc721,
+        accounts,
+        deploy,
+        publicClient,
+        walletClient,
+      } = fixture
+      const [, , nftOwner] = accounts
 
-      const firstOwner = Wallet.createRandom()
-      const secondOwner = Wallet.createRandom()
-      const TestERC1271TwoOwnerWallet = await ethers.getContractFactory(
-        "TestERC1271TwoOwnerWallet",
-      )
-      const wallet = await TestERC1271TwoOwnerWallet.deploy(
-        firstOwner.address,
-        secondOwner.address,
-      )
-      await wallet.waitForDeployment()
-      const walletAddress = await wallet.getAddress()
+      const firstOwnerKey = generatePrivateKey()
+      const secondOwnerKey = generatePrivateKey()
+      const walletAddress = await deploy(TestERC1271TwoOwnerWallet, [
+        privateKeyToAddress(firstOwnerKey),
+        privateKeyToAddress(secondOwnerKey),
+      ])
+      const wallet = getContract({
+        address: walletAddress,
+        abi: TestERC1271TwoOwnerWallet.abi,
+        client: { public: publicClient, wallet: walletClient },
+      })
 
       // Both owners sign the wallet's own hash of the digest, as the owners of
       // a 2-of-2 Safe do, so the wallet's signature is 130 bytes.
-      const signer = new WrappedDigestSigner(
-        firstOwner.privateKey,
-        ethers.provider as any,
-        digest =>
-          keccak256(
-            AbiCoder.defaultAbiCoder().encode(
-              ["address", "bytes32"],
-              [walletAddress, digest],
-            ),
-          ),
+      const wrapForWallet = (digest: Hex) =>
+        keccak256(
+          encodeAbiParameters(parseAbiParameters("address, bytes32"), [
+            walletAddress,
+            digest,
+          ]),
+        )
+
+      // An account signs synchronously inside `transform`, but viem's `sign`
+      // is async, so the second owner's signature over each wrapped digest is
+      // worked out up front and looked up here.
+      const secondOwnerSignatures = new Map<Hex, Hex>()
+      const [, domainSeparator] = await seaportContract.read.information()
+      const addSecondOwnerSignature = async (parameters: OrderComponents) => {
+        const digest = keccak256(
+          concat(["0x1901", domainSeparator, seaport.getOrderHash(parameters)]),
+        )
+        const wrappedDigest = wrapForWallet(digest)
+        secondOwnerSignatures.set(
+          wrappedDigest,
+          await sign({
+            hash: wrappedDigest,
+            privateKey: secondOwnerKey,
+            to: "hex",
+          }),
+        )
+      }
+
+      const signer = wrappedDigestAccount(
+        firstOwnerKey,
+        wrapForWallet,
         (signature, wrappedDigest) =>
+          // A bulk order's digest is over the tree, not one order, so it has
+          // no precomputed entry. Any second 65 bytes give the wallet the
+          // 130 byte signature that the bulk path has to reject.
           concat([
             signature,
-            secondOwner.signingKey.sign(wrappedDigest).serialized,
+            secondOwnerSignatures.get(wrappedDigest) ?? signature,
           ]),
       )
-      const walletSeaport = await seaportSigningWith(signer)
+      const walletSeaport = seaportForSigning()
 
-      await testErc20.mint(walletAddress, parseEther("10"))
-      await wallet.approveToken(
-        await testErc20.getAddress(),
-        await seaportContract.getAddress(),
+      await testErc20.write.mint([walletAddress, parseEther("10")])
+      await wallet.write.approveToken([
+        testErc20.address,
+        seaportContract.address,
         parseEther("10"),
-      )
+      ])
 
       // The wallet bids 10 ERC20 for an NFT.
-      const bidFor = async (nftId: string): Promise<OrderComponents> => ({
+      const bidFor = async (nftId: bigint): Promise<OrderComponents> => ({
         offerer: walletAddress,
-        zone: ZeroAddress,
+        zone: zeroAddress,
         offer: [
           {
             itemType: ItemType.ERC20,
-            token: await testErc20.getAddress(),
-            identifierOrCriteria: "0",
-            startAmount: parseEther("10").toString(),
-            endAmount: parseEther("10").toString(),
+            token: testErc20.address,
+            identifierOrCriteria: 0n,
+            startAmount: parseEther("10"),
+            endAmount: parseEther("10"),
           },
         ],
         consideration: [
           {
             itemType: ItemType.ERC721,
-            token: await testErc721.getAddress(),
+            token: testErc721.address,
             identifierOrCriteria: nftId,
-            startAmount: "1",
-            endAmount: "1",
+            startAmount: 1n,
+            endAmount: 1n,
             recipient: walletAddress,
           },
         ],
         orderType: OrderType.FULL_OPEN,
-        totalOriginalConsiderationItems: 1,
+        totalOriginalConsiderationItems: 1n,
         salt: generateRandomSalt(),
-        startTime: "0",
-        endTime: MAX_INT.toString(),
-        zoneHash: ZeroHash,
+        startTime: 0n,
+        endTime: MAX_INT,
+        zoneHash: zeroHash,
         conduitKey: NO_CONDUIT,
-        counter: (await seaportContract.getCounter(walletAddress)).toString(),
+        counter: await seaportContract.read.getCounter([walletAddress]),
       })
 
-      const nftId = "1"
-      await testErc721.mint(await nftOwner.getAddress(), nftId)
+      const nftId = 1n
+      await testErc721.write.mint([nftOwner, nftId])
       const parameters = await bidFor(nftId)
-      const signature = await walletSeaport.signOrder(parameters)
-      expect(dataLength(signature)).to.eq(130)
+      await addSecondOwnerSignature(parameters)
+      const signature = await walletSeaport.signOrder(parameters, {
+        account: signer,
+      })
+      expect(size(signature)).to.eq(130)
 
       const { executeAllActions } = await seaport.fulfillOrder({
         order: { parameters, signature },
-        accountAddress: await nftOwner.getAddress(),
+        account: nftOwner,
       })
-      await (await executeAllActions()).wait()
-      expect(await testErc721.ownerOf(nftId)).to.equal(walletAddress)
+      await publicClient.waitForTransactionReceipt({
+        hash: await executeAllActions(),
+      })
+      expect(await testErc721.read.ownerOf([nftId])).to.equal(walletAddress)
 
       await expect(
-        walletSeaport.signBulkOrder([await bidFor("2"), await bidFor("3")]),
+        walletSeaport.signBulkOrder([await bidFor(2n), await bidFor(3n)], {
+          account: signer,
+        }),
       ).to.be.rejectedWith(
         "Seaport only reads a 64 or 65 byte signature as a bulk order signature, but the signer returned 130 bytes",
       )

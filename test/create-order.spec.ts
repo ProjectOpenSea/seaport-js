@@ -1,14 +1,20 @@
 import { expect } from "chai"
 import {
-  AbiCoder,
-  dataLength,
+  type Address,
+  encodeAbiParameters,
+  getAddress,
+  getContract,
   keccak256,
   parseEther,
-  Signature,
-  Wallet,
-  ZeroAddress,
-  ZeroHash,
-} from "ethers"
+  parseSignature,
+  serializeCompactSignature,
+  signatureToCompactSignature,
+  size,
+  toHex,
+  zeroAddress,
+  zeroHash,
+} from "viem"
+import { generatePrivateKey, privateKeyToAddress } from "viem/accounts"
 import { ItemType, MAX_INT, NO_CONDUIT, OrderType } from "../src/constants"
 import { Seaport } from "../src/seaport"
 import type {
@@ -17,19 +23,20 @@ import type {
   CreateOrderInput,
 } from "../src/types"
 import { generateRandomSalt } from "../src/utils/order"
+import { TestERC1271WrappedWallet } from "./utils/artifacts"
 import { OPENSEA_DOMAIN, OPENSEA_DOMAIN_TAG } from "./utils/constants"
 import { describeWithFixture } from "./utils/setup"
-import { WrappedDigestSigner } from "./utils/wrapped-digest-signer"
+import { wrappedDigestAccount } from "./utils/wrapped-digest-signer"
 
 describeWithFixture("As a user I want to create an order", fixture => {
   it("should create the order after setting needed approvals", async () => {
-    const { seaportContract, seaport, testErc721, ethers } = fixture
+    const { seaportContract, seaport, testErc721, accounts } = fixture
 
-    const [offerer, zone, randomSigner] = await ethers.getSigners()
-    const nftId = "1"
-    await testErc721.mint(await offerer.getAddress(), nftId)
-    const startTime = "0"
-    const endTime = MAX_INT.toString()
+    const [offerer, zone, randomSigner] = accounts
+    const nftId = 1n
+    await testErc721.write.mint([offerer, nftId])
+    const startTime = 0n
+    const endTime = MAX_INT
     const salt = generateRandomSalt()
 
     const { actions } = await seaport.createOrder({
@@ -39,39 +46,39 @@ describeWithFixture("As a user I want to create an order", fixture => {
       offer: [
         {
           itemType: ItemType.ERC721,
-          token: await testErc721.getAddress(),
+          token: testErc721.address,
           identifier: nftId,
         },
       ],
       consideration: [
         {
-          amount: parseEther("10").toString(),
-          recipient: await offerer.getAddress(),
+          amount: parseEther("10"),
+          recipient: offerer,
         },
       ],
       // 2.5% fee
-      fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+      fees: [{ recipient: zone, basisPoints: 250 }],
     })
 
     const approvalAction = actions[0] as ApprovalAction
 
     expect(approvalAction).to.be.deep.equal({
       type: "approval",
-      token: await testErc721.getAddress(),
+      token: testErc721.address,
       identifierOrCriteria: nftId,
       itemType: ItemType.ERC721,
       transactionMethods: approvalAction.transactionMethods,
-      operator: await seaportContract.getAddress(),
+      operator: seaportContract.address,
     })
 
     await approvalAction.transactionMethods.transact()
 
     // NFT should now be approved
     expect(
-      await testErc721.isApprovedForAll(
-        await offerer.getAddress(),
-        await seaportContract.getAddress(),
-      ),
+      await testErc721.read.isApprovedForAll([
+        offerer,
+        seaportContract.address,
+      ]),
     ).to.be.true
 
     const createOrderAction = actions[1] as CreateOrderAction
@@ -83,73 +90,75 @@ describeWithFixture("As a user I want to create an order", fixture => {
         consideration: [
           {
             // Fees were deducted
-            endAmount: parseEther("9.75").toString(),
-            identifierOrCriteria: "0",
+            endAmount: parseEther("9.75"),
+            identifierOrCriteria: 0n,
             itemType: ItemType.NATIVE,
-            recipient: await offerer.getAddress(),
-            startAmount: parseEther("9.75").toString(),
-            token: ZeroAddress,
+            recipient: offerer,
+            startAmount: parseEther("9.75"),
+            token: zeroAddress,
           },
           {
-            endAmount: parseEther(".25").toString(),
-            identifierOrCriteria: "0",
+            endAmount: parseEther(".25"),
+            identifierOrCriteria: 0n,
             itemType: ItemType.NATIVE,
-            recipient: await zone.getAddress(),
-            startAmount: parseEther(".25").toString(),
-            token: ZeroAddress,
+            recipient: zone,
+            startAmount: parseEther(".25"),
+            token: zeroAddress,
           },
         ],
         endTime,
         offer: [
           {
-            endAmount: "1",
+            endAmount: 1n,
             identifierOrCriteria: nftId,
             itemType: ItemType.ERC721,
-            startAmount: "1",
-            token: await testErc721.getAddress(),
+            startAmount: 1n,
+            token: testErc721.address,
           },
         ],
-        offerer: await offerer.getAddress(),
+        offerer: offerer,
         orderType: OrderType.FULL_OPEN,
         salt,
         startTime,
-        totalOriginalConsiderationItems: 2,
-        zone: ZeroAddress,
-        zoneHash: ZeroHash,
+        totalOriginalConsiderationItems: 2n,
+        zone: zeroAddress,
+        zoneHash: zeroHash,
         conduitKey: NO_CONDUIT,
-        counter: "0",
+        counter: 0n,
       },
       signature: order.signature,
     })
 
-    const isValid = await seaportContract
-      .connect(randomSigner)
-      .validate.staticCall([
-        {
-          parameters: {
-            ...order.parameters,
-            totalOriginalConsiderationItems:
-              order.parameters.consideration.length,
+    const { result: isValid } = await seaportContract.simulate.validate(
+      [
+        [
+          {
+            parameters: {
+              ...order.parameters,
+              totalOriginalConsiderationItems: BigInt(
+                order.parameters.consideration.length,
+              ),
+            },
+            signature: order.signature,
           },
-          signature: order.signature,
-        },
-      ])
+        ],
+      ],
+      { account: randomSigner },
+    )
 
     expect(isValid).to.be.true
   })
 
   it("should create an order that offers ERC20 for ERC721", async () => {
-    const { seaportContract, seaport, testErc20, testErc721, ethers } = fixture
+    const { seaportContract, seaport, testErc20, testErc721, accounts } =
+      fixture
 
-    const [offerer, zone, randomSigner] = await ethers.getSigners()
-    const nftId = "1"
-    await testErc20.mint(
-      await offerer.getAddress(),
-      parseEther("10").toString(),
-    )
-    await testErc721.mint(await randomSigner.getAddress(), nftId)
-    const startTime = "0"
-    const endTime = MAX_INT.toString()
+    const [offerer, zone, randomSigner] = accounts
+    const nftId = 1n
+    await testErc20.write.mint([offerer, parseEther("10")])
+    await testErc721.write.mint([randomSigner, nftId])
+    const startTime = 0n
+    const endTime = MAX_INT
     const salt = generateRandomSalt()
 
     const { actions } = await seaport.createOrder({
@@ -158,41 +167,38 @@ describeWithFixture("As a user I want to create an order", fixture => {
       salt,
       offer: [
         {
-          token: await testErc20.getAddress(),
-          amount: parseEther("10").toString(),
+          token: testErc20.address,
+          amount: parseEther("10"),
         },
       ],
       consideration: [
         {
           itemType: ItemType.ERC721,
-          token: await testErc721.getAddress(),
+          token: testErc721.address,
           identifier: nftId,
-          recipient: await offerer.getAddress(),
+          recipient: offerer,
         },
       ],
       // 2.5% fee
-      fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+      fees: [{ recipient: zone, basisPoints: 250 }],
     })
 
     const approvalAction = actions[0] as ApprovalAction
 
     expect(approvalAction).to.be.deep.equal({
       type: "approval",
-      token: await testErc20.getAddress(),
-      identifierOrCriteria: "0",
+      token: testErc20.address,
+      identifierOrCriteria: 0n,
       itemType: ItemType.ERC20,
       transactionMethods: approvalAction.transactionMethods,
-      operator: await seaportContract.getAddress(),
+      operator: seaportContract.address,
     })
 
     await approvalAction.transactionMethods.transact()
 
     // NFT should now be approved
     expect(
-      await testErc20.allowance(
-        await offerer.getAddress(),
-        await seaportContract.getAddress(),
-      ),
+      await testErc20.read.allowance([offerer, seaportContract.address]),
     ).to.eq(MAX_INT)
 
     const createOrderAction = actions[1] as CreateOrderAction
@@ -203,72 +209,76 @@ describeWithFixture("As a user I want to create an order", fixture => {
       parameters: {
         consideration: [
           {
-            endAmount: "1",
+            endAmount: 1n,
             identifierOrCriteria: nftId,
             itemType: ItemType.ERC721,
-            startAmount: "1",
-            token: await testErc721.getAddress(),
-            recipient: await offerer.getAddress(),
+            startAmount: 1n,
+            token: testErc721.address,
+            recipient: offerer,
           },
           {
-            endAmount: parseEther(".25").toString(),
-            identifierOrCriteria: "0",
+            endAmount: parseEther(".25"),
+            identifierOrCriteria: 0n,
             itemType: ItemType.ERC20,
-            recipient: await zone.getAddress(),
-            startAmount: parseEther(".25").toString(),
-            token: await testErc20.getAddress(),
+            recipient: zone,
+            startAmount: parseEther(".25"),
+            token: testErc20.address,
           },
         ],
         endTime,
         offer: [
           {
             // Fees were deducted
-            endAmount: parseEther("10").toString(),
-            identifierOrCriteria: "0",
+            endAmount: parseEther("10"),
+            identifierOrCriteria: 0n,
             itemType: ItemType.ERC20,
-            startAmount: parseEther("10").toString(),
-            token: await testErc20.getAddress(),
+            startAmount: parseEther("10"),
+            token: testErc20.address,
           },
         ],
-        offerer: await offerer.getAddress(),
+        offerer: offerer,
         orderType: OrderType.FULL_OPEN,
         salt,
         startTime,
-        totalOriginalConsiderationItems: 2,
-        zone: ZeroAddress,
-        zoneHash: ZeroHash,
+        totalOriginalConsiderationItems: 2n,
+        zone: zeroAddress,
+        zoneHash: zeroHash,
         conduitKey: NO_CONDUIT,
-        counter: "0",
+        counter: 0n,
       },
       signature: order.signature,
     })
 
-    const isValid = await seaportContract
-      .connect(randomSigner)
-      .validate.staticCall([
-        {
-          parameters: {
-            ...order.parameters,
-            totalOriginalConsiderationItems:
-              order.parameters.consideration.length,
+    const { result: isValid } = await seaportContract.simulate.validate(
+      [
+        [
+          {
+            parameters: {
+              ...order.parameters,
+              totalOriginalConsiderationItems: BigInt(
+                order.parameters.consideration.length,
+              ),
+            },
+            signature: order.signature,
           },
-          signature: order.signature,
-        },
-      ])
+        ],
+      ],
+      { account: randomSigner },
+    )
 
     expect(isValid).to.be.true
   })
 
   it("should create an order with multiple item types after setting needed approvals", async () => {
-    const { seaportContract, seaport, testErc721, testErc1155, ethers } =
+    const { seaportContract, seaport, testErc721, testErc1155, accounts } =
       fixture
 
-    const [offerer, zone, randomSigner] = await ethers.getSigners()
-    const nftId = "1"
-    await testErc721.mint(await offerer.getAddress(), nftId)
-    await testErc1155.mint(await offerer.getAddress(), nftId, 1)
-    const startTime = "0"
-    const endTime = MAX_INT.toString()
+    const [offerer, zone, randomSigner] = accounts
+    const nftId = 1n
+    await testErc721.write.mint([offerer, nftId])
+    await testErc1155.write.mint([offerer, nftId, 1n])
+    const startTime = 0n
+    const endTime = MAX_INT
     const salt = generateRandomSalt()
 
     const { actions } = await seaport.createOrder({
@@ -278,79 +288,79 @@ describeWithFixture("As a user I want to create an order", fixture => {
       offer: [
         {
           itemType: ItemType.ERC721,
-          token: await testErc721.getAddress(),
+          token: testErc721.address,
           identifier: nftId,
         },
         {
           itemType: ItemType.ERC1155,
-          token: await testErc1155.getAddress(),
+          token: testErc1155.address,
           identifier: nftId,
-          amount: "1",
+          amount: 1n,
         },
       ],
       consideration: [
         {
-          amount: parseEther("10").toString(),
-          recipient: await offerer.getAddress(),
+          amount: parseEther("10"),
+          recipient: offerer,
         },
       ],
       // 2.5% fee
-      fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+      fees: [{ recipient: zone, basisPoints: 250 }],
     })
 
     expect(
-      await testErc721.isApprovedForAll(
-        await offerer.getAddress(),
-        await seaportContract.getAddress(),
-      ),
+      await testErc721.read.isApprovedForAll([
+        offerer,
+        seaportContract.address,
+      ]),
     ).to.be.false
     expect(
-      await testErc1155.isApprovedForAll(
-        await offerer.getAddress(),
-        await seaportContract.getAddress(),
-      ),
+      await testErc1155.read.isApprovedForAll([
+        offerer,
+        seaportContract.address,
+      ]),
     ).to.be.false
 
     const approvalAction = actions[0] as ApprovalAction
 
     expect(approvalAction).to.be.deep.equal({
       type: "approval",
-      token: await testErc721.getAddress(),
+      token: testErc721.address,
       identifierOrCriteria: nftId,
       itemType: ItemType.ERC721,
       transactionMethods: approvalAction.transactionMethods,
-      operator: await seaportContract.getAddress(),
+      operator: seaportContract.address,
     })
 
     await approvalAction.transactionMethods.transact()
 
     // NFT should now be approved
     expect(
-      await testErc721.isApprovedForAll(
-        await offerer.getAddress(),
-        await seaportContract.getAddress(),
-      ),
+      await testErc721.read.isApprovedForAll([
+        offerer,
+        seaportContract.address,
+      ]),
     ).to.be.true
 
     const erc1155ApprovalAction = actions[1] as ApprovalAction
 
     expect(erc1155ApprovalAction).to.be.deep.equal({
       type: "approval",
-      token: await testErc1155.getAddress(),
+      token: testErc1155.address,
       identifierOrCriteria: nftId,
       itemType: ItemType.ERC1155,
       transactionMethods: erc1155ApprovalAction.transactionMethods,
-      operator: await seaportContract.getAddress(),
+      operator: seaportContract.address,
     })
 
     await erc1155ApprovalAction.transactionMethods.transact()
 
     // NFT should now be approved
     expect(
-      await testErc1155.isApprovedForAll(
-        await offerer.getAddress(),
-        await seaportContract.getAddress(),
-      ),
+      await testErc1155.read.isApprovedForAll([
+        offerer,
+        seaportContract.address,
+      ]),
     ).to.be.true
 
     const createOrderAction = actions[2] as CreateOrderAction
@@ -362,79 +372,83 @@ describeWithFixture("As a user I want to create an order", fixture => {
         consideration: [
           {
             // Fees were deducted
-            endAmount: parseEther("9.75").toString(),
-            identifierOrCriteria: "0",
+            endAmount: parseEther("9.75"),
+            identifierOrCriteria: 0n,
             itemType: ItemType.NATIVE,
-            recipient: await offerer.getAddress(),
-            startAmount: parseEther("9.75").toString(),
-            token: ZeroAddress,
+            recipient: offerer,
+            startAmount: parseEther("9.75"),
+            token: zeroAddress,
           },
           {
-            endAmount: parseEther(".25").toString(),
-            identifierOrCriteria: "0",
+            endAmount: parseEther(".25"),
+            identifierOrCriteria: 0n,
             itemType: ItemType.NATIVE,
-            recipient: await zone.getAddress(),
-            startAmount: parseEther(".25").toString(),
-            token: ZeroAddress,
+            recipient: zone,
+            startAmount: parseEther(".25"),
+            token: zeroAddress,
           },
         ],
         endTime,
         offer: [
           {
-            endAmount: "1",
+            endAmount: 1n,
             identifierOrCriteria: nftId,
             itemType: ItemType.ERC721,
-            startAmount: "1",
-            token: await testErc721.getAddress(),
+            startAmount: 1n,
+            token: testErc721.address,
           },
           {
-            endAmount: "1",
+            endAmount: 1n,
             identifierOrCriteria: nftId,
             itemType: ItemType.ERC1155,
-            startAmount: "1",
-            token: await testErc1155.getAddress(),
+            startAmount: 1n,
+            token: testErc1155.address,
           },
         ],
-        offerer: await offerer.getAddress(),
+        offerer: offerer,
         orderType: OrderType.FULL_OPEN,
         salt,
         startTime,
-        totalOriginalConsiderationItems: 2,
-        zone: ZeroAddress,
-        zoneHash: ZeroHash,
+        totalOriginalConsiderationItems: 2n,
+        zone: zeroAddress,
+        zoneHash: zeroHash,
         conduitKey: NO_CONDUIT,
-        counter: "0",
+        counter: 0n,
       },
       signature: order.signature,
     })
 
-    const isValid = await seaportContract
-      .connect(randomSigner)
-      .validate.staticCall([
-        {
-          parameters: {
-            ...order.parameters,
-            totalOriginalConsiderationItems:
-              order.parameters.consideration.length,
+    const { result: isValid } = await seaportContract.simulate.validate(
+      [
+        [
+          {
+            parameters: {
+              ...order.parameters,
+              totalOriginalConsiderationItems: BigInt(
+                order.parameters.consideration.length,
+              ),
+            },
+            signature: order.signature,
           },
-          signature: order.signature,
-        },
-      ])
+        ],
+      ],
+      { account: randomSigner },
+    )
 
     expect(isValid).to.be.true
   })
 
   describe("check validations", () => {
     it("throws if currencies are different when applying fees", async () => {
-      const { seaport, testErc721, testErc20, ethers } = fixture
+      const { seaport, testErc721, testErc20, accounts } = fixture
 
-      const [offerer, zone] = await ethers.getSigners()
-      const nftId = "1"
-      await testErc721.mint(await offerer.getAddress(), nftId)
-      const startTime = "0"
-      const endTime = MAX_INT.toString()
+      const [offerer, zone] = accounts
+      const nftId = 1n
+      await testErc721.write.mint([offerer, nftId])
+      const startTime = 0n
+      const endTime = MAX_INT
       const salt = generateRandomSalt()
-      await testErc20.mint(await offerer.getAddress(), 1)
+      await testErc20.write.mint([offerer, 1n])
 
       const input: CreateOrderInput = {
         startTime,
@@ -443,22 +457,22 @@ describeWithFixture("As a user I want to create an order", fixture => {
         offer: [
           {
             itemType: ItemType.ERC721,
-            token: await testErc721.getAddress(),
+            token: testErc721.address,
             identifier: nftId,
           },
         ],
         consideration: [
           {
-            amount: parseEther("10").toString(),
-            recipient: await offerer.getAddress(),
+            amount: parseEther("10"),
+            recipient: offerer,
           },
           {
-            token: await testErc20.getAddress(),
-            amount: parseEther("1").toString(),
-            recipient: await zone.getAddress(),
+            token: testErc20.address,
+            amount: parseEther("1"),
+            recipient: zone,
           },
         ],
-        fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+        fees: [{ recipient: zone, basisPoints: 250 }],
       }
 
       await expect(seaport.createOrder(input)).to.be.rejectedWith(
@@ -473,13 +487,13 @@ describeWithFixture("As a user I want to create an order", fixture => {
     })
 
     it("throws if offerer does not have sufficient balances", async () => {
-      const { seaport, testErc721, testErc20, ethers } = fixture
+      const { seaport, testErc721, testErc20, accounts } = fixture
 
-      const [offerer, zone] = await ethers.getSigners()
-      const nftId = "1"
-      await testErc721.mint(await zone.getAddress(), nftId)
-      const startTime = "0"
-      const endTime = MAX_INT.toString()
+      const [offerer, zone] = accounts
+      const nftId = 1n
+      await testErc721.write.mint([zone, nftId])
+      const startTime = 0n
+      const endTime = MAX_INT
       const salt = generateRandomSalt()
 
       const createOrderInput = {
@@ -489,30 +503,26 @@ describeWithFixture("As a user I want to create an order", fixture => {
         offer: [
           {
             itemType: ItemType.ERC721,
-            token: await testErc721.getAddress(),
+            token: testErc721.address,
             identifier: nftId,
           },
         ],
         consideration: [
           {
-            amount: parseEther("10").toString(),
-            recipient: await offerer.getAddress(),
+            amount: parseEther("10"),
+            recipient: offerer,
           },
         ],
-        fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+        fees: [{ recipient: zone, basisPoints: 250 }],
       } as const
 
       await expect(seaport.createOrder(createOrderInput)).to.be.rejectedWith(
         "The offerer does not have the amount needed to create or fulfill.",
       )
 
-      await testErc721
-        .connect(zone)
-        .transferFrom(
-          await zone.getAddress(),
-          await offerer.getAddress(),
-          nftId,
-        )
+      await testErc721.write.transferFrom([zone, offerer, nftId], {
+        account: zone,
+      })
 
       // It should not throw now as the offerer has sufficient balance
       await seaport.createOrder(createOrderInput)
@@ -524,19 +534,19 @@ describeWithFixture("As a user I want to create an order", fixture => {
           offer: [
             {
               itemType: ItemType.ERC721,
-              token: await testErc721.getAddress(),
+              token: testErc721.address,
               identifier: nftId,
             },
             {
-              token: await testErc20.getAddress(),
-              amount: "1",
+              token: testErc20.address,
+              amount: 1n,
             },
           ],
           consideration: [
             {
-              token: await testErc20.getAddress(),
-              amount: parseEther("10").toString(),
-              recipient: await offerer.getAddress(),
+              token: testErc20.address,
+              amount: parseEther("10"),
+              recipient: offerer,
             },
           ],
         }),
@@ -546,16 +556,16 @@ describeWithFixture("As a user I want to create an order", fixture => {
     })
 
     it("skips balance and approval validation if consideration config is set to skip on order creation", async () => {
-      const { seaport, seaportContract, testErc721, ethers } = fixture
+      const { seaport, seaportContract, testErc721, accounts } = fixture
 
       ;(seaport as any).config.balanceAndApprovalChecksOnOrderCreation = false
 
-      const [offerer, zone, randomSigner] = await ethers.getSigners()
-      const nftId = "1"
-      const startTime = "0"
-      const endTime = MAX_INT.toString()
+      const [offerer, zone, randomSigner] = accounts
+      const nftId = 1n
+      const startTime = 0n
+      const endTime = MAX_INT
       const salt = generateRandomSalt()
-      await testErc721.mint(await randomSigner.getAddress(), nftId)
+      await testErc721.write.mint([randomSigner, nftId])
 
       const { actions } = await seaport.createOrder({
         startTime,
@@ -564,18 +574,18 @@ describeWithFixture("As a user I want to create an order", fixture => {
         offer: [
           {
             itemType: ItemType.ERC721,
-            token: await testErc721.getAddress(),
+            token: testErc721.address,
             identifier: nftId,
           },
         ],
         consideration: [
           {
-            amount: parseEther("10").toString(),
-            recipient: await offerer.getAddress(),
+            amount: parseEther("10"),
+            recipient: offerer,
           },
         ],
         // 2.5% fee
-        fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+        fees: [{ recipient: zone, basisPoints: 250 }],
       })
 
       const createOrderAction = actions[0] as CreateOrderAction
@@ -587,70 +597,74 @@ describeWithFixture("As a user I want to create an order", fixture => {
         parameters: {
           consideration: [
             {
-              endAmount: parseEther("9.75").toString(),
-              identifierOrCriteria: "0",
+              endAmount: parseEther("9.75"),
+              identifierOrCriteria: 0n,
               itemType: ItemType.NATIVE,
-              recipient: await offerer.getAddress(),
-              startAmount: parseEther("9.75").toString(),
-              token: ZeroAddress,
+              recipient: offerer,
+              startAmount: parseEther("9.75"),
+              token: zeroAddress,
             },
             {
-              endAmount: parseEther(".25").toString(),
-              identifierOrCriteria: "0",
+              endAmount: parseEther(".25"),
+              identifierOrCriteria: 0n,
               itemType: ItemType.NATIVE,
-              recipient: await zone.getAddress(),
-              startAmount: parseEther(".25").toString(),
-              token: ZeroAddress,
+              recipient: zone,
+              startAmount: parseEther(".25"),
+              token: zeroAddress,
             },
           ],
           endTime,
           offer: [
             {
-              endAmount: "1",
+              endAmount: 1n,
               identifierOrCriteria: nftId,
               itemType: ItemType.ERC721,
-              startAmount: "1",
-              token: await testErc721.getAddress(),
+              startAmount: 1n,
+              token: testErc721.address,
             },
           ],
-          offerer: await offerer.getAddress(),
+          offerer: offerer,
           orderType: OrderType.FULL_OPEN,
           salt,
           startTime,
-          totalOriginalConsiderationItems: 2,
-          zone: ZeroAddress,
-          zoneHash: ZeroHash,
+          totalOriginalConsiderationItems: 2n,
+          zone: zeroAddress,
+          zoneHash: zeroHash,
           conduitKey: NO_CONDUIT,
-          counter: "0",
+          counter: 0n,
         },
         signature: order.signature,
       })
 
-      const isValid = await seaportContract
-        .connect(randomSigner)
-        .validate.staticCall([
-          {
-            parameters: {
-              ...order.parameters,
-              totalOriginalConsiderationItems:
-                order.parameters.consideration.length,
+      const { result: isValid } = await seaportContract.simulate.validate(
+        [
+          [
+            {
+              parameters: {
+                ...order.parameters,
+                totalOriginalConsiderationItems: BigInt(
+                  order.parameters.consideration.length,
+                ),
+              },
+              signature: order.signature,
             },
-            signature: order.signature,
-          },
-        ])
+          ],
+        ],
+        { account: randomSigner },
+      )
 
       expect(isValid).to.be.true
     })
   })
 
   it("returns a valid message to sign", async () => {
-    const { seaportContract, seaport, testErc721, ethers } = fixture
+    const { seaportContract, seaport, testErc721, accounts } = fixture
 
-    const [offerer, zone, randomSigner] = await ethers.getSigners()
-    const nftId = "1"
-    await testErc721.mint(await offerer.getAddress(), nftId)
-    const startTime = "0"
-    const endTime = MAX_INT.toString()
+    const [offerer, zone, randomSigner] = accounts
+    const nftId = 1n
+    await testErc721.write.mint([offerer, nftId])
+    const startTime = 0n
+    const endTime = MAX_INT
     const salt = generateRandomSalt()
 
     const { actions } = await seaport.createOrder({
@@ -660,39 +674,39 @@ describeWithFixture("As a user I want to create an order", fixture => {
       offer: [
         {
           itemType: ItemType.ERC721,
-          token: await testErc721.getAddress(),
+          token: testErc721.address,
           identifier: nftId,
         },
       ],
       consideration: [
         {
-          amount: parseEther("10").toString(),
-          recipient: await offerer.getAddress(),
+          amount: parseEther("10"),
+          recipient: offerer,
         },
       ],
       // 2.5% fee
-      fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+      fees: [{ recipient: zone, basisPoints: 250 }],
     })
 
     const approvalAction = actions[0] as ApprovalAction
 
     expect(approvalAction).to.be.deep.equal({
       type: "approval",
-      token: await testErc721.getAddress(),
+      token: testErc721.address,
       identifierOrCriteria: nftId,
       itemType: ItemType.ERC721,
       transactionMethods: approvalAction.transactionMethods,
-      operator: await seaportContract.getAddress(),
+      operator: seaportContract.address,
     })
 
     await approvalAction.transactionMethods.transact()
 
     // NFT should now be approved
     expect(
-      await testErc721.isApprovedForAll(
-        await offerer.getAddress(),
-        await seaportContract.getAddress(),
-      ),
+      await testErc721.read.isApprovedForAll([
+        offerer,
+        seaportContract.address,
+      ]),
     ).to.be.true
 
     const createOrderAction = actions[1] as CreateOrderAction
@@ -700,38 +714,44 @@ describeWithFixture("As a user I want to create an order", fixture => {
     const order = await createOrderAction.createOrder()
 
     expect(createOrderAction.type).to.equal("create")
-    const rawSignTypedMessage = await ethers.provider.send(
-      "eth_signTypedData_v4",
-      [await offerer.getAddress(), messageToSign],
-    )
-    expect(Signature.from(rawSignTypedMessage).compactSerialized).eq(
-      order.signature,
-    )
+    const rawSignTypedMessage = await fixture.walletClient.request({
+      method: "eth_signTypedData_v4",
+      params: [offerer, messageToSign],
+    })
+    expect(
+      serializeCompactSignature(
+        signatureToCompactSignature(parseSignature(rawSignTypedMessage)),
+      ),
+    ).eq(order.signature)
 
-    const isValid = await seaportContract
-      .connect(randomSigner)
-      .validate.staticCall([
-        {
-          parameters: {
-            ...order.parameters,
-            totalOriginalConsiderationItems:
-              order.parameters.consideration.length,
+    const { result: isValid } = await seaportContract.simulate.validate(
+      [
+        [
+          {
+            parameters: {
+              ...order.parameters,
+              totalOriginalConsiderationItems: BigInt(
+                order.parameters.consideration.length,
+              ),
+            },
+            signature: rawSignTypedMessage,
           },
-          signature: rawSignTypedMessage,
-        },
-      ])
+        ],
+      ],
+      { account: randomSigner },
+    )
 
     expect(isValid).to.be.true
   })
 
   it("should have the same order hash as on the contract", async () => {
-    const { seaportContract, seaport, testErc721, ethers } = fixture
+    const { seaportContract, seaport, testErc721, accounts } = fixture
 
-    const [offerer, zone] = await ethers.getSigners()
-    const nftId = "1"
-    await testErc721.mint(await offerer.getAddress(), nftId)
-    const startTime = "0"
-    const endTime = MAX_INT.toString()
+    const [offerer, zone] = accounts
+    const nftId = 1n
+    await testErc721.write.mint([offerer, nftId])
+    const startTime = 0n
+    const endTime = MAX_INT
     const salt = generateRandomSalt()
 
     const { executeAllActions } = await seaport.createOrder({
@@ -741,25 +761,25 @@ describeWithFixture("As a user I want to create an order", fixture => {
       offer: [
         {
           itemType: ItemType.ERC721,
-          token: await testErc721.getAddress(),
+          token: testErc721.address,
           identifier: nftId,
         },
       ],
       consideration: [
         {
-          amount: parseEther("10").toString(),
-          recipient: await offerer.getAddress(),
+          amount: parseEther("10"),
+          recipient: offerer,
         },
       ],
       // 2.5% fee
-      fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+      fees: [{ recipient: zone, basisPoints: 250 }],
     })
 
     const order = await executeAllActions()
 
-    const contractOrderHash = await seaportContract.getOrderHash(
+    const contractOrderHash = await seaportContract.read.getOrderHash([
       order.parameters,
-    )
+    ])
 
     const localOrderHash = seaport.getOrderHash(order.parameters)
 
@@ -767,13 +787,13 @@ describeWithFixture("As a user I want to create an order", fixture => {
   })
 
   it("should create an order with a salt including a hash of the supplied domain", async () => {
-    const { seaportContract, seaport, testErc721, ethers } = fixture
+    const { seaportContract, seaport, testErc721, accounts } = fixture
 
-    const [offerer, zone] = await ethers.getSigners()
-    const nftId = "1"
-    await testErc721.mint(await offerer.getAddress(), nftId)
-    const startTime = "0"
-    const endTime = MAX_INT.toString()
+    const [offerer, zone] = accounts
+    const nftId = 1n
+    await testErc721.write.mint([offerer, nftId])
+    const startTime = 0n
+    const endTime = MAX_INT
     const domain = "opensea.io"
     const openseaMagicValue = "0x360c6ebe"
 
@@ -784,40 +804,42 @@ describeWithFixture("As a user I want to create an order", fixture => {
       offer: [
         {
           itemType: ItemType.ERC721,
-          token: await testErc721.getAddress(),
+          token: testErc721.address,
           identifier: nftId,
         },
       ],
       consideration: [
         {
-          amount: parseEther("10").toString(),
-          recipient: await offerer.getAddress(),
+          amount: parseEther("10"),
+          recipient: offerer,
         },
       ],
       // 2.5% fee
-      fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+      fees: [{ recipient: zone, basisPoints: 250 }],
     })
 
     const order = await executeAllActions()
 
-    const contractOrderHash = await seaportContract.getOrderHash(
+    const contractOrderHash = await seaportContract.read.getOrderHash([
       order.parameters,
-    )
+    ])
 
     const localOrderHash = seaport.getOrderHash(order.parameters)
 
     expect(contractOrderHash).eq(localOrderHash)
-    expect(order.parameters.salt.slice(0, 10)).eq(openseaMagicValue)
+    expect(toHex(order.parameters.salt, { size: 32 }).slice(0, 10)).eq(
+      openseaMagicValue,
+    )
   })
 
   it("should create an order with a salt with the first four bytes being empty if no domain is given", async () => {
-    const { seaportContract, seaport, testErc721, ethers } = fixture
+    const { seaportContract, seaport, testErc721, accounts } = fixture
 
-    const [offerer, zone] = await ethers.getSigners()
-    const nftId = "1"
-    await testErc721.mint(await offerer.getAddress(), nftId)
-    const startTime = "0"
-    const endTime = MAX_INT.toString()
+    const [offerer, zone] = accounts
+    const nftId = 1n
+    await testErc721.write.mint([offerer, nftId])
+    const startTime = 0n
+    const endTime = MAX_INT
 
     const { executeAllActions } = await seaport.createOrder({
       startTime,
@@ -825,41 +847,43 @@ describeWithFixture("As a user I want to create an order", fixture => {
       offer: [
         {
           itemType: ItemType.ERC721,
-          token: await testErc721.getAddress(),
+          token: testErc721.address,
           identifier: nftId,
         },
       ],
       consideration: [
         {
-          amount: parseEther("10").toString(),
-          recipient: await offerer.getAddress(),
+          amount: parseEther("10"),
+          recipient: offerer,
         },
       ],
       // 2.5% fee
-      fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+      fees: [{ recipient: zone, basisPoints: 250 }],
     })
 
     const order = await executeAllActions()
 
-    const contractOrderHash = await seaportContract.getOrderHash(
+    const contractOrderHash = await seaportContract.read.getOrderHash([
       order.parameters,
-    )
+    ])
 
     const localOrderHash = seaport.getOrderHash(order.parameters)
 
     expect(contractOrderHash).eq(localOrderHash)
-    expect(order.parameters.salt.slice(0, 10)).eq("0x00000000")
+    expect(toHex(order.parameters.salt, { size: 32 }).slice(0, 10)).eq(
+      "0x00000000",
+    )
   })
 
   it("should create an order with the passed in salt", async () => {
-    const { seaportContract, seaport, testErc721, ethers } = fixture
+    const { seaportContract, seaport, testErc721, accounts } = fixture
 
-    const [offerer, zone] = await ethers.getSigners()
-    const nftId = "1"
-    await testErc721.mint(await offerer.getAddress(), nftId)
-    const startTime = "0"
-    const endTime = MAX_INT.toString()
-    const salt = "0xabcd"
+    const [offerer, zone] = accounts
+    const nftId = 1n
+    await testErc721.write.mint([offerer, nftId])
+    const startTime = 0n
+    const endTime = MAX_INT
+    const salt = 0xabcdn
 
     const { executeAllActions } = await seaport.createOrder({
       startTime,
@@ -868,43 +892,45 @@ describeWithFixture("As a user I want to create an order", fixture => {
       offer: [
         {
           itemType: ItemType.ERC721,
-          token: await testErc721.getAddress(),
+          token: testErc721.address,
           identifier: nftId,
         },
       ],
       consideration: [
         {
-          amount: parseEther("10").toString(),
-          recipient: await offerer.getAddress(),
+          amount: parseEther("10"),
+          recipient: offerer,
         },
       ],
       // 2.5% fee
-      fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+      fees: [{ recipient: zone, basisPoints: 250 }],
     })
 
     const order = await executeAllActions()
 
-    const contractOrderHash = await seaportContract.getOrderHash(
+    const contractOrderHash = await seaportContract.read.getOrderHash([
       order.parameters,
-    )
+    ])
 
     const localOrderHash = seaport.getOrderHash(order.parameters)
 
     expect(contractOrderHash).eq(localOrderHash)
-    expect(order.parameters.salt).eq(`0x${"0".repeat(60)}abcd`)
+    expect(toHex(order.parameters.salt, { size: 32 })).eq(
+      `0x${"0".repeat(60)}abcd`,
+    )
   })
 
   it("should create an order with the passed in zone and zoneHash", async () => {
-    const { seaportContract, seaport, testErc721, ethers } = fixture
+    const { seaportContract, seaport, testErc721, accounts } = fixture
 
-    const [offerer, recipient] = await ethers.getSigners()
-    const nftId = "1"
-    await testErc721.mint(await offerer.getAddress(), nftId)
-    const startTime = "0"
-    const endTime = MAX_INT.toString()
+    const [offerer, recipient] = accounts
+    const nftId = 1n
+    await testErc721.write.mint([offerer, nftId])
+    const startTime = 0n
+    const endTime = MAX_INT
     const zone = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
     const zoneHash = keccak256("0xf00b")
-    const salt = "0xabcd"
+    const salt = 0xabcdn
 
     const { executeAllActions } = await seaport.createOrder({
       startTime,
@@ -915,25 +941,25 @@ describeWithFixture("As a user I want to create an order", fixture => {
       offer: [
         {
           itemType: ItemType.ERC721,
-          token: await testErc721.getAddress(),
+          token: testErc721.address,
           identifier: nftId,
         },
       ],
       consideration: [
         {
-          amount: parseEther("10").toString(),
-          recipient: await offerer.getAddress(),
+          amount: parseEther("10"),
+          recipient: offerer,
         },
       ],
       // 2.5% fee
-      fees: [{ recipient: await recipient.getAddress(), basisPoints: 250 }],
+      fees: [{ recipient: recipient, basisPoints: 250 }],
     })
 
     const order = await executeAllActions()
 
-    const contractOrderHash = await seaportContract.getOrderHash(
+    const contractOrderHash = await seaportContract.read.getOrderHash([
       order.parameters,
-    )
+    ])
 
     const localOrderHash = seaport.getOrderHash(order.parameters)
 
@@ -943,26 +969,26 @@ describeWithFixture("As a user I want to create an order", fixture => {
   })
 
   describe("exposed orderComponents", () => {
-    const nftId = "1"
+    const nftId = 1n
 
     const orderInput = async () => {
-      const { testErc721, ethers } = fixture
-      const [offerer] = await ethers.getSigners()
+      const { testErc721, accounts } = fixture
+      const [offerer] = accounts
 
-      await testErc721.mint(await offerer.getAddress(), nftId)
+      await testErc721.write.mint([offerer, nftId])
 
       const input: CreateOrderInput = {
         offer: [
           {
             itemType: ItemType.ERC721,
-            token: await testErc721.getAddress(),
+            token: testErc721.address,
             identifier: nftId,
           },
         ],
         consideration: [
           {
-            amount: parseEther("10").toString(),
-            recipient: await offerer.getAddress(),
+            amount: parseEther("10"),
+            recipient: offerer,
           },
         ],
       }
@@ -1023,56 +1049,51 @@ describeWithFixture(
       const {
         seaportContract,
         seaport,
-        seaportWithSigner,
         testErc721,
         testERC1271Wallet,
         testErc20,
-        ethers,
+        accounts,
+        publicClient,
       } = fixture
-      const [orderSigner, zone, nftOwner] = await ethers.getSigners()
-      expect(await testERC1271Wallet.orderSigner()).to.equal(
-        await orderSigner.getAddress(),
-      )
-      const nftId = "1"
-      await testErc721.mint(await nftOwner.getAddress(), nftId)
-      const startTime = "0"
-      const endTime = MAX_INT.toString()
+      const [orderSigner, zone, nftOwner] = accounts
+      expect(await testERC1271Wallet.read.orderSigner()).to.equal(orderSigner)
+      const nftId = 1n
+      await testErc721.write.mint([nftOwner, nftId])
+      const startTime = 0n
+      const endTime = MAX_INT
       const salt = generateRandomSalt()
       // Mint 10 tokens to the wallet contract
-      await testErc20.mint(
-        await testERC1271Wallet.getAddress(),
-        parseEther("10"),
-      )
+      await testErc20.write.mint([testERC1271Wallet.address, parseEther("10")])
       // Give allowance to the seaport contract
-      await testERC1271Wallet.approveToken(
-        await testErc20.getAddress(),
-        await seaportContract.getAddress(),
+      await testERC1271Wallet.write.approveToken([
+        testErc20.address,
+        seaportContract.address,
         parseEther("10"),
-      )
+      ])
 
-      const accountAddress = await testERC1271Wallet.getAddress()
-      const orderUseCase = await seaportWithSigner.createOrder(
+      const accountAddress = testERC1271Wallet.address
+      const orderUseCase = await seaport.createOrder(
         {
           startTime,
           endTime,
           salt,
           offer: [
             {
-              amount: parseEther("10").toString(),
-              token: await testErc20.getAddress(),
+              amount: parseEther("10"),
+              token: testErc20.address,
             },
           ],
           consideration: [
             {
               itemType: ItemType.ERC721,
-              token: await testErc721.getAddress(),
+              token: testErc721.address,
               identifier: nftId,
             },
           ],
           // 2.5% fee
-          fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+          fees: [{ recipient: zone, basisPoints: 250 }],
         },
-        accountAddress,
+        { account: orderSigner, offerer: accountAddress },
       )
 
       const offerActions = orderUseCase.actions
@@ -1085,7 +1106,7 @@ describeWithFixture(
 
       const fulfillUsaCase = await seaport.fulfillOrders({
         fulfillOrderDetails: [{ order }],
-        accountAddress: await nftOwner.getAddress(),
+        account: nftOwner,
         domain: OPENSEA_DOMAIN,
       })
 
@@ -1103,90 +1124,106 @@ describeWithFixture(
         await exchange.transactionMethods.buildTransaction()
       expect(exchangeTransaction.data?.slice(-8)).to.eq(OPENSEA_DOMAIN_TAG)
 
-      const transaction = await exchange.transactionMethods.transact()
-      expect(transaction.data.slice(-8)).to.eq(OPENSEA_DOMAIN_TAG)
+      const hash = await exchange.transactionMethods.transact()
+      const transaction = await publicClient.getTransaction({ hash })
+      expect(transaction.input.slice(-8)).to.eq(OPENSEA_DOMAIN_TAG)
+      await publicClient.waitForTransactionReceipt({ hash })
 
-      expect(await testErc721.ownerOf(nftId)).to.equal(
-        await testERC1271Wallet.getAddress(),
+      // Contract addresses from the fixture are lower case; ownerOf checksums.
+      expect(await testErc721.read.ownerOf([nftId])).to.equal(
+        getAddress(testERC1271Wallet.address),
       )
-      expect(await testErc20.balanceOf(await nftOwner.getAddress())).to.equal(
+      expect(await testErc20.read.balanceOf([nftOwner])).to.equal(
         parseEther("9.75"),
       )
     })
 
     it("should fulfill an order signed by a wallet that only accepts its 65 byte signature", async () => {
-      const { seaportContract, seaport, testErc721, testErc20, ethers } =
-        fixture
-      const [, zone, nftOwner] = await ethers.getSigners()
+      const {
+        seaportContract,
+        domainRegistry,
+        seaport,
+        testErc721,
+        testErc20,
+        accounts,
+        publicClient,
+        walletClient,
+        deploy,
+      } = fixture
+      const [, zone, nftOwner] = accounts
 
-      const walletOwner = Wallet.createRandom()
-      const TestERC1271WrappedWallet = await ethers.getContractFactory(
-        "TestERC1271WrappedWallet",
-      )
-      const wallet = await TestERC1271WrappedWallet.deploy(walletOwner.address)
-      await wallet.waitForDeployment()
-      const walletAddress = await wallet.getAddress()
+      const walletOwnerKey = generatePrivateKey()
+      const walletAddress: Address = await deploy(TestERC1271WrappedWallet, [
+        privateKeyToAddress(walletOwnerKey),
+      ])
+      const wallet = getContract({
+        address: walletAddress,
+        abi: TestERC1271WrappedWallet.abi,
+        client: { public: publicClient, wallet: walletClient },
+      })
 
       // Signs what the wallet checks, its own hash of the order digest, so the
       // signature is 65 bytes but does not recover to the wallet.
-      const walletSigner = new WrappedDigestSigner(
-        walletOwner.privateKey,
-        ethers.provider as any,
-        digest =>
-          keccak256(
-            AbiCoder.defaultAbiCoder().encode(
-              ["address", "bytes32"],
-              [walletAddress, digest],
-            ),
+      const walletSigner = wrappedDigestAccount(walletOwnerKey, digest =>
+        keccak256(
+          encodeAbiParameters(
+            [{ type: "address" }, { type: "bytes32" }],
+            [walletAddress, digest],
           ),
+        ),
       )
-      const walletSeaport = new Seaport(walletSigner as any, {
-        overrides: { contractAddress: await seaportContract.getAddress() },
+      const walletSeaport = new Seaport({
+        publicClient,
+        walletClient,
+        seaportAddress: seaportContract.address,
+        domainRegistryAddress: domainRegistry.address,
       })
 
-      const nftId = "1"
-      await testErc721.mint(await nftOwner.getAddress(), nftId)
-      await testErc20.mint(walletAddress, parseEther("10"))
-      await wallet.approveToken(
-        await testErc20.getAddress(),
-        await seaportContract.getAddress(),
+      const nftId = 1n
+      await testErc721.write.mint([nftOwner, nftId])
+      await testErc20.write.mint([walletAddress, parseEther("10")])
+      await wallet.write.approveToken([
+        testErc20.address,
+        seaportContract.address,
         parseEther("10"),
-      )
+      ])
 
       const { executeAllActions } = await walletSeaport.createOrder(
         {
-          startTime: "0",
-          endTime: MAX_INT.toString(),
+          startTime: 0n,
+          endTime: MAX_INT,
           salt: generateRandomSalt(),
           offer: [
             {
-              amount: parseEther("10").toString(),
-              token: await testErc20.getAddress(),
+              amount: parseEther("10"),
+              token: testErc20.address,
             },
           ],
           consideration: [
             {
               itemType: ItemType.ERC721,
-              token: await testErc721.getAddress(),
+              token: testErc721.address,
               identifier: nftId,
             },
           ],
-          fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+          fees: [{ recipient: zone, basisPoints: 250 }],
         },
-        walletAddress,
+        { account: walletSigner, offerer: walletAddress },
       )
       const order = await executeAllActions()
 
-      expect(dataLength(order.signature)).to.eq(65)
+      expect(size(order.signature)).to.eq(65)
 
       const { executeAllActions: fulfill } = await seaport.fulfillOrders({
         fulfillOrderDetails: [{ order }],
-        accountAddress: await nftOwner.getAddress(),
+        account: nftOwner,
       })
-      await (await fulfill()).wait()
+      await publicClient.waitForTransactionReceipt({ hash: await fulfill() })
 
-      expect(await testErc721.ownerOf(nftId)).to.equal(walletAddress)
-      expect(await testErc20.balanceOf(await nftOwner.getAddress())).to.equal(
+      expect(await testErc721.read.ownerOf([nftId])).to.equal(
+        getAddress(walletAddress),
+      )
+      expect(await testErc20.read.balanceOf([nftOwner])).to.equal(
         parseEther("9.75"),
       )
     })
@@ -1197,26 +1234,26 @@ describeWithFixture(
     // tokens and still leave the order unfillable.
     describe("a wallet that has not approved Seaport", () => {
       const offerFor = async (): Promise<CreateOrderInput> => {
-        const { testErc20, testErc721, testERC1271Wallet, ethers } = fixture
-        const [, , nftOwner] = await ethers.getSigners()
-        await testErc721.mint(await nftOwner.getAddress(), "1")
-        await testErc20.mint(
-          await testERC1271Wallet.getAddress(),
+        const { testErc20, testErc721, testERC1271Wallet, accounts } = fixture
+        const [, , nftOwner] = accounts
+        await testErc721.write.mint([nftOwner, 1n])
+        await testErc20.write.mint([
+          testERC1271Wallet.address,
           parseEther("10"),
-        )
+        ])
         return {
-          startTime: "0",
+          startTime: 0n,
           offer: [
             {
-              amount: parseEther("10").toString(),
-              token: await testErc20.getAddress(),
+              amount: parseEther("10"),
+              token: testErc20.address,
             },
           ],
           consideration: [
             {
               itemType: ItemType.ERC721,
-              token: await testErc721.getAddress(),
-              identifier: "1",
+              token: testErc721.address,
+              identifier: 1n,
             },
           ],
         }
@@ -1224,61 +1261,73 @@ describeWithFixture(
 
       it("createOrder rejects instead of approving the signer's tokens", async () => {
         const {
-          seaportWithSigner,
+          seaport,
           seaportContract,
           testErc20,
           testERC1271Wallet,
-          ethers,
+          accounts,
         } = fixture
-        const [walletOwner] = await ethers.getSigners()
-        const walletAddress = await testERC1271Wallet.getAddress()
+        const [walletOwner] = accounts
+        const walletAddress = testERC1271Wallet.address
 
         await expect(
-          seaportWithSigner.createOrder(await offerFor(), walletAddress),
+          seaport.createOrder(await offerFor(), {
+            account: walletOwner,
+            offerer: walletAddress,
+          }),
         ).to.be.rejectedWith(
-          `The offerer ${walletAddress} has not approved ${await seaportContract.getAddress()}`,
+          `The offerer ${walletAddress} has not approved ${seaportContract.address}`,
         )
 
         expect(
-          await testErc20.allowance(
-            await walletOwner.getAddress(),
-            await seaportContract.getAddress(),
-          ),
+          await testErc20.read.allowance([
+            walletOwner,
+            seaportContract.address,
+          ]),
         ).to.equal(0n)
       })
 
       it("createBulkOrders rejects instead of approving the signer's tokens", async () => {
-        const { seaportWithSigner, seaportContract, testERC1271Wallet } =
+        const { seaport, seaportContract, testERC1271Wallet, accounts } =
           fixture
-        const walletAddress = await testERC1271Wallet.getAddress()
+        const [walletOwner] = accounts
+        const walletAddress = testERC1271Wallet.address
 
         await expect(
-          seaportWithSigner.createBulkOrders([await offerFor()], walletAddress),
+          seaport.createBulkOrders([await offerFor()], {
+            account: walletOwner,
+            offerer: walletAddress,
+          }),
         ).to.be.rejectedWith(
-          `The offerer ${walletAddress} has not approved ${await seaportContract.getAddress()}`,
+          `The offerer ${walletAddress} has not approved ${seaportContract.address}`,
         )
       })
 
       it("createBulkOrders rejects when the allowance covers each order but not the batch", async () => {
         const {
-          seaportWithSigner,
+          seaport,
           seaportContract,
           testErc20,
           testERC1271Wallet,
+          accounts,
         } = fixture
-        const walletAddress = await testERC1271Wallet.getAddress()
+        const [walletOwner] = accounts
+        const walletAddress = testERC1271Wallet.address
         const order = await offerFor()
-        await testErc20.mint(walletAddress, parseEther("10"))
-        await testERC1271Wallet.approveToken(
-          await testErc20.getAddress(),
-          await seaportContract.getAddress(),
+        await testErc20.write.mint([walletAddress, parseEther("10")])
+        await testERC1271Wallet.write.approveToken([
+          testErc20.address,
+          seaportContract.address,
           parseEther("10"),
-        )
+        ])
 
         await expect(
-          seaportWithSigner.createBulkOrders([order, order], walletAddress),
+          seaport.createBulkOrders([order, order], {
+            account: walletOwner,
+            offerer: walletAddress,
+          }),
         ).to.be.rejectedWith(
-          `The offerer ${walletAddress} has not approved ${await seaportContract.getAddress()}`,
+          `The offerer ${walletAddress} has not approved ${seaportContract.address}`,
         )
       })
     })
@@ -1287,22 +1336,22 @@ describeWithFixture(
     // out as zero. Seaport rejects a zero-amount item with MissingItemAmount, so
     // such an item would leave the signed order impossible to fill.
     describe("a fee that rounds down to nothing", () => {
-      const nftId = "1"
+      const nftId = 1n
 
-      const listingFor = async (
-        amount: string,
+      const listingFor = (
+        amount: bigint,
         basisPoints: number,
-        endAmount?: string,
-      ): Promise<CreateOrderInput> => {
-        const { ethers, testErc721 } = fixture
-        const [offerer, zone] = await ethers.getSigners()
+        endAmount?: bigint,
+      ): CreateOrderInput => {
+        const { accounts, testErc721 } = fixture
+        const [offerer, zone] = accounts
 
         return {
-          startTime: "0",
+          startTime: 0n,
           offer: [
             {
               itemType: ItemType.ERC721,
-              token: await testErc721.getAddress(),
+              token: testErc721.address,
               identifier: nftId,
             },
           ],
@@ -1310,56 +1359,56 @@ describeWithFixture(
             {
               amount,
               ...(endAmount ? { endAmount } : {}),
-              recipient: await offerer.getAddress(),
+              recipient: offerer,
             },
           ],
-          fees: [{ recipient: await zone.getAddress(), basisPoints }],
+          fees: [{ recipient: zone, basisPoints }],
         }
       }
 
       beforeEach(async () => {
-        const { ethers, testErc721 } = fixture
-        const [offerer] = await ethers.getSigners()
-        await testErc721.mint(await offerer.getAddress(), nftId)
+        const { accounts, testErc721 } = fixture
+        const [offerer] = accounts
+        await testErc721.write.mint([offerer, nftId])
       })
 
       it("leaves the item out and the order stays fillable", async () => {
-        const { ethers, seaport, testErc721 } = fixture
-        const [, , fulfiller] = await ethers.getSigners()
+        const { accounts, seaport, testErc721, publicClient } = fixture
+        const [, , fulfiller] = accounts
 
         // 0.5% of 100 floors to 0.
         const { executeAllActions } = await seaport.createOrder(
-          await listingFor("100", 50),
+          listingFor(100n, 50),
         )
         const order = await executeAllActions()
 
         expect(order.parameters.consideration).to.have.lengthOf(1)
-        expect(order.parameters.totalOriginalConsiderationItems).to.eq(1)
+        expect(order.parameters.totalOriginalConsiderationItems).to.eq(1n)
 
         const { actions } = await seaport.fulfillOrder({
           order,
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
         })
         for (const action of actions) {
-          await (await action.transactionMethods.transact()).wait()
+          await publicClient.waitForTransactionReceipt({
+            hash: await action.transactionMethods.transact(),
+          })
         }
 
-        expect(await testErc721.ownerOf(nftId)).to.eq(
-          await fulfiller.getAddress(),
-        )
+        expect(await testErc721.read.ownerOf([nftId])).to.eq(fulfiller)
       })
 
       it("still adds a fee that survives the rounding", async () => {
         const { seaport } = fixture
 
         const { executeAllActions } = await seaport.createOrder(
-          await listingFor("1000", 250),
+          listingFor(1000n, 250),
         )
         const order = await executeAllActions()
 
         expect(
           order.parameters.consideration.map(item => item.startAmount),
-        ).to.deep.eq(["975", "25"])
+        ).to.deep.eq([975n, 25n])
       })
 
       it("keeps a fee that is only zero at the start of its range", async () => {
@@ -1368,13 +1417,13 @@ describeWithFixture(
         // Zero at the start, 250 by the end — it still pays over most of the
         // range, and Seaport only looks at the amount current at fill time.
         const { executeAllActions } = await seaport.createOrder(
-          await listingFor("10", 250, "10000"),
+          listingFor(10n, 250, 10000n),
         )
         const order = await executeAllActions()
 
         expect(order.parameters.consideration).to.have.lengthOf(2)
         const fee = order.parameters.consideration[1]
-        expect([fee.startAmount, fee.endAmount]).to.deep.eq(["0", "250"])
+        expect([fee.startAmount, fee.endAmount]).to.deep.eq([0n, 250n])
       })
     })
   },

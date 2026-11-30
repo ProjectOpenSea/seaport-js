@@ -1,11 +1,17 @@
 // Connects through an injected browser wallet such as MetaMask, signing with
 // the account the wallet has selected.
 import { Seaport } from "@opensea/seaport-js"
-import { type Eip1193Provider, ethers } from "ethers"
+import {
+  createPublicClient,
+  createWalletClient,
+  custom,
+  type EIP1193Provider,
+} from "viem"
+import { mainnet } from "viem/chains"
 
 declare global {
   interface Window {
-    ethereum?: Eip1193Provider
+    ethereum?: EIP1193Provider
   }
 }
 
@@ -13,7 +19,12 @@ if (!window.ethereum) {
   throw new Error("No injected wallet found")
 }
 
-const provider = new ethers.BrowserProvider(window.ethereum)
-const signer = await provider.getSigner()
+const transport = custom(window.ethereum)
+const [account] = await window.ethereum.request({
+  method: "eth_requestAccounts",
+})
 
-export const seaport = new Seaport(signer)
+export const seaport = new Seaport({
+  publicClient: createPublicClient({ chain: mainnet, transport }),
+  walletClient: createWalletClient({ chain: mainnet, transport, account }),
+})
