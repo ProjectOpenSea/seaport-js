@@ -25,11 +25,12 @@
     "coverage": "c8 npm run test",
     "format": "biome format --write .",
     "format:check": "biome format .",
-    "lint": "concurrently \"npm run check-types\" \"biome check .\"",
+    "lint": "concurrently \"npm run check-types\" \"npm run typecheck:examples\" \"biome check .\"",
     "lint:fix": "biome check --write .",
     "postinstall": "husky || exit 0",
     "prepare": "npm run build",
-    "test": "hardhat test"
+    "test": "hardhat test",
+    "typecheck:examples": "tsc -p examples/tsconfig.json"
   },
   "types": "lib/index.d.ts",
   "dependencies": {

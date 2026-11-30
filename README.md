@@ -16,9 +16,10 @@
 
 - [Synopsis](#synopsis)
 - [Installation](#installation)
-- [Getting Started](#getting-started)
+- [Getting started](#getting-started)
   - [Configuration](#configuration)
-  - [Use Cases](#use-cases)
+  - [Use cases](#use-cases)
+- [Examples](#examples)
 - [Contributing](#contributing)
 - [Security](#security)
 
@@ -38,63 +39,26 @@ Then, in your project, run:
 npm install --save @opensea/seaport-js
 ```
 
-## Getting Started
+## Getting started
 
-Instantiate your instance of seaport using your ethers provider:
+Create a `Seaport` instance from an ethers provider or signer:
 
-### Examples
-
-#### Through a browser provider (i.e. Metamask)
-
-```js
-import { Seaport } from "@opensea/seaport-js";
-import { ethers } from "ethers";
-
-const provider = new ethers.BrowserProvider(window.ethereum);
-
-const seaport = new Seaport(provider);
-```
-
-#### Through a RPC Provider (i.e. Alchemy)
-
-```js
-import { Seaport } from "@opensea/seaport-js";
-import { ethers } from "ethers";
+```ts
+import { Seaport } from "@opensea/seaport-js"
+import { ethers } from "ethers"
 
 const provider = new ethers.JsonRpcProvider(
   "https://<network>.g.alchemy.com/v2/YOUR-API-KEY",
-);
+)
 
-const seaport = new Seaport(provider);
+const seaport = new Seaport(provider)
 ```
 
-#### With custom signer
-
-```js
-import { Seaport } from "@opensea/seaport-js";
-import { ethers } from "ethers";
-
-// Provider must be provided to the signer when supplying a custom signer
-const provider = new ethers.JsonRpcProvider(
-  "https://<network>.g.alchemy.com/v2/YOUR-API-KEY",
-);
-
-const signer = new ethers.Wallet("YOUR_PK", provider);
-
-const seaport = new Seaport(signer);
-```
-
-Look at the relevant definitions in `seaport.ts` in order to see the different functionality this library offers.
+To connect through a browser wallet or sign with your own key, see [Examples](#examples). The public methods and their parameters are documented in [`src/seaport.ts`](src/seaport.ts).
 
 ### Configuration
 
-`Seaport` takes an optional second argument with settings. Every setting has a default, so you only pass the ones you want to change:
-
-```js
-const seaport = new Seaport(provider, {
-  ascendingAmountFulfillmentBuffer: 120,
-});
-```
+`Seaport` takes an optional second argument with settings. Every setting has a default, so you only pass the ones you want to change. [`examples/configuration.ts`](examples/configuration.ts) shows each of them in use.
 
 | Setting | Default | Description |
 | --- | --- | --- |
@@ -106,89 +70,23 @@ const seaport = new Seaport(provider, {
 | `overrides.domainRegistryAddress` | `0x000000000DaD0DE04D2B2D4a5A74581EBA94124A` | The domain registry contract address. |
 | `overrides.defaultConduitKey` | Zero hash (no conduit) | The conduit key used when you don't pass `conduitKey` to `createOrder`, `createBulkOrders`, `fulfillOrder` or `fulfillOrders`. With no conduit, approvals go to the Seaport contract itself. |
 
-### Use Cases
+### Use cases
 
-Many of the main core flows return _use cases_. What this means is that if you were to create an order (a la `createOrder`), the library helps perform the necessary balance and approval checks based on the `offer` of the order being created. If the `offerer` requires approvals on one asset contract, the `actions` field of the use case would contain an approval action that the user should execute first in order for the trade to succeed in the future.
+Most of the main flows return a _use case_. When you create an order with `createOrder`, the library checks the offerer's balances and approvals for the order's `offer`. If the offerer still needs to approve an asset contract, the use case's `actions` include an approval action to run first, so the trade can succeed later. `executeAllActions` runs every action in order and returns the result of the last one.
 
-The examples below assume the `seaport` instance created in [Getting Started](#getting-started).
+## Examples
 
-#### Listing an ERC-721 for 10 ETH and fulfilling it
+Each example is a TypeScript file in [`examples/`](examples) that CI type-checks against the library source, so it stays in step with the API.
 
-```js
-import { ethers } from "ethers";
-import { ItemType } from "@opensea/seaport-js";
+- [`rpc-provider.ts`](examples/rpc-provider.ts) connects through a JSON-RPC endpoint such as Alchemy.
+- [`browser-provider.ts`](examples/browser-provider.ts) connects through an injected browser wallet such as MetaMask.
+- [`custom-signer.ts`](examples/custom-signer.ts) signs with a private key you hold.
+- [`configuration.ts`](examples/configuration.ts) passes every setting from the table above.
+- [`list-erc721.ts`](examples/list-erc721.ts) lists an ERC-721 for 10 ETH and fulfills the listing.
+- [`offer-erc721.ts`](examples/offer-erc721.ts) offers 10 WETH for one ERC-721 and fulfills the offer.
+- [`collection-offer.ts`](examples/collection-offer.ts) offers 10 WETH for any ERC-721 in a collection and fulfills it with a token the fulfiller picks.
 
-const offerer = "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266";
-const fulfiller = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8";
-const { executeAllActions } = await seaport.createOrder(
-  {
-    offer: [
-      {
-        itemType: ItemType.ERC721,
-        token: "0x8a90cab2b38dba80c64b7734e58ee1db38b8992e",
-        identifier: "1",
-      },
-    ],
-    consideration: [
-      {
-        amount: ethers.parseEther("10").toString(),
-        recipient: offerer,
-      },
-    ],
-  },
-  offerer,
-);
-
-const order = await executeAllActions();
-
-const { executeAllActions: executeAllFulfillActions } =
-  await seaport.fulfillOrder({
-    order,
-    accountAddress: fulfiller,
-  });
-
-const transaction = await executeAllFulfillActions();
-```
-
-#### Making an offer for an ERC-721 for 10 WETH and fulfilling it
-
-```js
-import { ethers } from "ethers";
-import { ItemType } from "@opensea/seaport-js";
-
-const offerer = "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266";
-const fulfiller = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8";
-const { executeAllActions } = await seaport.createOrder(
-  {
-    offer: [
-      {
-        amount: ethers.parseEther("10").toString(),
-        // WETH
-        token: "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
-      },
-    ],
-    consideration: [
-      {
-        itemType: ItemType.ERC721,
-        token: "0x8a90cab2b38dba80c64b7734e58ee1db38b8992e",
-        identifier: "1",
-        recipient: offerer,
-      },
-    ],
-  },
-  offerer,
-);
-
-const order = await executeAllActions();
-
-const { executeAllActions: executeAllFulfillActions } =
-  await seaport.fulfillOrder({
-    order,
-    accountAddress: fulfiller,
-  });
-
-const transaction = await executeAllFulfillActions();
-```
+Run `npm run typecheck:examples` to check them locally.
 
 ## Contributing
 

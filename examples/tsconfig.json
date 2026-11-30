@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "paths": {
+      "@opensea/seaport-js": ["../src/index.ts"]
+    }
+  },
+  "include": ["./*.ts"]
+}
