@@ -3,6 +3,7 @@ import type { Hex } from "viem"
 import { ItemType, OrderType } from "../../src/constants"
 import type { OrderComponents } from "../../src/types"
 import { getBulkOrderTree } from "../../src/utils/eip712/bulk-orders"
+import type { TypedOrderComponents } from "../../src/utils/hash"
 import { withoutGlobalBuffer } from "./without-global-buffer"
 
 // getBulkOrderTree backs Seaport.signBulkOrder and Seaport._getBulkMessageToSign.
@@ -104,7 +105,8 @@ describe("getBulkOrderTree", () => {
     // getDataToSign is what Seaport.signBulkOrder hands to signTypedData, and
     // it runs through the same tree construction.
     const chunks = withoutGlobalBuffer(
-      () => getBulkOrderTree(orders(2)).getDataToSign() as OrderComponents[],
+      () =>
+        getBulkOrderTree(orders(2)).getDataToSign() as TypedOrderComponents[],
     )
 
     expect(chunks).to.have.lengthOf(2)

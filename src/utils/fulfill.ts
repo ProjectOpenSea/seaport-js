@@ -16,6 +16,7 @@ import {
   NO_CONDUIT,
   OrderType,
 } from "../constants"
+import { SeaportError } from "../errors"
 import type {
   AccountOption,
   AdvancedOrder,
@@ -65,6 +66,19 @@ import {
   executeApprovals,
   getTransactionMethods,
 } from "./usecase"
+
+/**
+ * The native amount the order needs as msg.value, unless the caller set
+ * `value` themselves (for example to send extra for a zone that takes it).
+ * Seaport refunds any excess to the caller.
+ */
+const withNativeValue = (
+  overrides: TransactionOverrides | undefined,
+  totalNativeAmount: bigint | undefined,
+): TransactionOverrides => ({
+  ...overrides,
+  value: overrides?.value ?? totalNativeAmount ?? 0n,
+})
 
 export type SeaportFunctionResult<
   F extends ContractFunctionName<typeof seaportAbi>,
@@ -257,7 +271,8 @@ export function fulfillBasicOrder(
     ]
 
   if (basicOrderRouteType === undefined) {
-    throw new Error(
+    throw new SeaportError(
+      "INVALID_BASIC_ORDER",
       "Order parameters did not result in a valid basic fulfillment",
     )
   }
@@ -333,7 +348,7 @@ export function fulfillBasicOrder(
       functionName: "fulfillBasicOrder",
       args: [basicOrderParameters],
       domain,
-      overrides: { ...overrides, value: totalNativeAmount ?? 0n },
+      overrides: withNativeValue(overrides, totalNativeAmount),
     }),
   } as const
 
@@ -341,9 +356,14 @@ export function fulfillBasicOrder(
 
   return {
     actions,
-    executeAllActions: () =>
-      executeAllActions(actions, clients.publicClient) as Promise<Hash>,
-    executeApprovals: () => executeApprovals(actions, clients.publicClient),
+    executeAllActions: options =>
+      executeAllActions(
+        actions,
+        clients.publicClient,
+        options,
+      ) as Promise<Hash>,
+    executeApprovals: options =>
+      executeApprovals(actions, clients.publicClient, options),
   }
 }
 
@@ -455,7 +475,8 @@ export function fulfillStandardOrder(
     offerCriteriaItems.length !== offerCriteria.length ||
     considerationCriteriaItems.length !== considerationCriteria.length
   ) {
-    throw new Error(
+    throw new SeaportError(
+      "MISSING_CRITERIA",
       "You must supply the appropriate criterias for criteria based items",
     )
   }
@@ -518,7 +539,7 @@ export function fulfillStandardOrder(
     address: seaportAddress,
     abi: seaportAbi,
     domain,
-    overrides: { ...overrides, value: totalNativeAmount ?? 0n },
+    overrides: withNativeValue(overrides, totalNativeAmount),
   }
 
   const { numerator, denominator } = getAdvancedOrderNumeratorDenominator(
@@ -561,9 +582,14 @@ export function fulfillStandardOrder(
 
   return {
     actions,
-    executeAllActions: () =>
-      executeAllActions(actions, clients.publicClient) as Promise<Hash>,
-    executeApprovals: () => executeApprovals(actions, clients.publicClient),
+    executeAllActions: options =>
+      executeAllActions(
+        actions,
+        clients.publicClient,
+        options,
+      ) as Promise<Hash>,
+    executeApprovals: options =>
+      executeApprovals(actions, clients.publicClient, options),
   }
 }
 
@@ -603,11 +629,17 @@ export function validateAndSanitizeFromOrderStatus(
   const { isValidated, isCancelled, totalFilled, totalSize } = orderStatus
 
   if (totalSize > 0n && totalFilled / totalSize === 1n) {
-    throw new Error("The order you are trying to fulfill is already filled")
+    throw new SeaportError(
+      "ORDER_FILLED",
+      "The order you are trying to fulfill is already filled",
+    )
   }
 
   if (isCancelled) {
-    throw new Error("The order you are trying to fulfill is cancelled")
+    throw new SeaportError(
+      "ORDER_CANCELLED",
+      "The order you are trying to fulfill is cancelled",
+    )
   }
 
   if (isValidated) {
@@ -722,7 +754,8 @@ export function fulfillAvailableOrders({
     }))
 
   if (sanitizedOrdersMetadata.length === 0) {
-    throw new Error(
+    throw new SeaportError(
+      "NO_FULFILLABLE_ORDERS",
       "None of the orders can be fulfilled: every one is already filled, cancelled or expired.",
     )
   }
@@ -931,7 +964,8 @@ export function fulfillAvailableOrders({
         offerCriteriaItems.length !== offerCriteria.length ||
         considerationCriteriaItems.length !== considerationCriteria.length
       ) {
-        throw new Error(
+        throw new SeaportError(
+          "MISSING_CRITERIA",
           "You must supply the appropriate criterias for criteria based items",
         )
       }
@@ -1041,7 +1075,7 @@ export function fulfillAvailableOrders({
         BigInt(advancedOrdersWithTips.length),
       ],
       domain,
-      overrides: { ...overrides, value: totalNativeAmount },
+      overrides: withNativeValue(overrides, totalNativeAmount),
     }),
   } as const
 
@@ -1049,9 +1083,14 @@ export function fulfillAvailableOrders({
 
   return {
     actions,
-    executeAllActions: () =>
-      executeAllActions(actions, clients.publicClient) as Promise<Hash>,
-    executeApprovals: () => executeApprovals(actions, clients.publicClient),
+    executeAllActions: options =>
+      executeAllActions(
+        actions,
+        clients.publicClient,
+        options,
+      ) as Promise<Hash>,
+    executeApprovals: options =>
+      executeApprovals(actions, clients.publicClient, options),
   }
 }
 
@@ -1153,7 +1192,8 @@ export function generateFulfillOrdersFulfillments(
  */
 export function assertNoCriteriaTips(tips: ConsiderationItem[]) {
   if (tips.some(({ itemType }) => isCriteriaItem(itemType))) {
-    throw new Error(
+    throw new SeaportError(
+      "CRITERIA_TIP_UNSUPPORTED",
       "Criteria-based tips are not supported: a tip is appended to the order's " +
         "consideration but gets no criteria resolver, so Seaport cannot resolve it. " +
         "Pass a tip with an explicit identifier instead.",
@@ -1172,7 +1212,10 @@ export function assertNoCriteriaTips(tips: ConsiderationItem[]) {
  */
 export const assertUnitsToFillIsPositive = (unitsToFill?: bigint) => {
   if (unitsToFill != null && unitsToFill <= 0n) {
-    throw new Error("Units to fill must be greater than 0")
+    throw new SeaportError(
+      "INVALID_UNITS",
+      "Units to fill must be greater than 0",
+    )
   }
 }
 
@@ -1257,7 +1300,8 @@ export const getAdvancedOrderNumeratorDenominator = (
     // numerator/denominator greater than 1 (an over-fill), which reverts
     // on-chain with an opaque error, so surface a clear error here instead.
     if (unitsToFillBn > maxUnits) {
-      throw new Error(
+      throw new SeaportError(
+        "INVALID_UNITS",
         `Cannot fill ${unitsToFillBn} units: this order is only divisible into ${maxUnits} unit(s). ` +
           "This usually means the item amounts (including fees) share no common divisor, " +
           "making the order effectively non-partially-fillable.",
@@ -1273,7 +1317,8 @@ export const getAdvancedOrderNumeratorDenominator = (
       (order.parameters.orderType === OrderType.FULL_OPEN ||
         order.parameters.orderType === OrderType.FULL_RESTRICTED)
     ) {
-      throw new Error(
+      throw new SeaportError(
+        "INVALID_UNITS",
         `Cannot fill ${unitsToFillBn} of ${maxUnits} units: this order does not allow partial fills, so it can only be filled whole.`,
       )
     }

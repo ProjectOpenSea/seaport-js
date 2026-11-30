@@ -3,7 +3,12 @@ import { maxUint256, zeroAddress, zeroHash } from "viem"
 import { ItemType, OrderType } from "../../src/constants"
 import type { OrderWithCounter } from "../../src/types"
 import { getOrderHash } from "../../src/utils/hash"
-import { orderFromJson, orderToJson } from "../../src/utils/json"
+import {
+  orderComponentsFromJson,
+  orderComponentsToJson,
+  orderFromJson,
+  orderToJson,
+} from "../../src/utils/json"
 
 describe("orderToJson and orderFromJson", () => {
   const order: OrderWithCounter = {
@@ -70,14 +75,34 @@ describe("orderToJson and orderFromJson", () => {
       parameters: {
         ...json.parameters,
         salt: `0x${(2n ** 200n + 7n).toString(16)}`,
-        orderType: "1" as unknown as OrderType,
+        orderType: "1",
+        startTime: 1,
         totalOriginalConsiderationItems: 1,
-        offer: json.parameters.offer.map(item => ({
-          ...item,
-          itemType: "2" as unknown as ItemType,
-        })),
+        offer: json.parameters.offer.map(item => ({ ...item, itemType: "2" })),
       },
     })
     expect(fromApi).to.deep.equal(order)
+  })
+
+  it("leaves behind fields an API adds that are not part of the order", () => {
+    const json = orderToJson(order)
+    const withExtras = {
+      ...json,
+      parameters: {
+        ...json.parameters,
+        orderHash: "0xabc",
+        offer: json.parameters.offer.map(item => ({ ...item, name: "x" })),
+      },
+    }
+    const parsed = orderFromJson(withExtras)
+    expect(parsed).to.deep.equal(order)
+    expect(parsed.parameters).to.not.have.property("orderHash")
+    expect(parsed.parameters.offer[0]).to.not.have.property("name")
+    expect(orderComponentsFromJson(withExtras.parameters)).to.deep.equal(
+      order.parameters,
+    )
+    expect(orderComponentsToJson(order.parameters)).to.deep.equal(
+      json.parameters,
+    )
   })
 })

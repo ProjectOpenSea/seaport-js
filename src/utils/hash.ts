@@ -15,41 +15,63 @@ export const getOrderHash = (orderComponents: OrderComponents): Hex =>
 
 /**
  * The order components with only the fields `EIP_712_ORDER_TYPE` declares.
- * viem passes a typed-data message to JSON-RPC wallets as given, so without
- * this `totalOriginalConsiderationItems` (which Seaport does not sign) would
- * reach the wallet as an untyped field. ethers dropped it.
+ * viem passes a typed-data message to JSON-RPC wallets as given, so anything
+ * else on the object (`totalOriginalConsiderationItems`, which Seaport does not
+ * sign, or extra keys from an API response read with `orderFromJson`) would
+ * reach the wallet as an untyped field. ethers dropped them.
  */
-export const toTypedOrderComponents = (
-  orderComponents: OrderComponents,
-): OrderComponents => {
-  const { totalOriginalConsiderationItems: _, ...typed } = orderComponents
-  return {
-    ...typed,
-    offer: typed.offer.map(
-      ({ itemType, token, identifierOrCriteria, startAmount, endAmount }) => ({
-        itemType,
-        token,
-        identifierOrCriteria,
-        startAmount,
-        endAmount,
-      }),
-    ),
-    consideration: typed.consideration.map(
-      ({
-        itemType,
-        token,
-        identifierOrCriteria,
-        startAmount,
-        endAmount,
-        recipient,
-      }) => ({
-        itemType,
-        token,
-        identifierOrCriteria,
-        startAmount,
-        endAmount,
-        recipient,
-      }),
-    ),
-  } as OrderComponents
-}
+export const toTypedOrderComponents = ({
+  offerer,
+  zone,
+  offer,
+  consideration,
+  orderType,
+  startTime,
+  endTime,
+  zoneHash,
+  salt,
+  conduitKey,
+  counter,
+}: OrderComponents): TypedOrderComponents => ({
+  offerer,
+  zone,
+  offer: offer.map(
+    ({ itemType, token, identifierOrCriteria, startAmount, endAmount }) => ({
+      itemType,
+      token,
+      identifierOrCriteria,
+      startAmount,
+      endAmount,
+    }),
+  ),
+  consideration: consideration.map(
+    ({
+      itemType,
+      token,
+      identifierOrCriteria,
+      startAmount,
+      endAmount,
+      recipient,
+    }) => ({
+      itemType,
+      token,
+      identifierOrCriteria,
+      startAmount,
+      endAmount,
+      recipient,
+    }),
+  ),
+  orderType,
+  startTime,
+  endTime,
+  zoneHash,
+  salt,
+  conduitKey,
+  counter,
+})
+
+/** `OrderComponents` as the EIP-712 type declares it. */
+export type TypedOrderComponents = Omit<
+  OrderComponents,
+  "totalOriginalConsiderationItems"
+>

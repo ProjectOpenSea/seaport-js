@@ -25,9 +25,13 @@ const freePort = () =>
     })
   })
 
-const waitForRpc = async (url: string, timeoutMs = 15_000) => {
+const waitForRpc = async (
+  url: string,
+  stopped: () => boolean,
+  timeoutMs = 15_000,
+) => {
   const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !stopped()) {
     try {
       const res = await fetch(url, {
         method: "POST",
@@ -52,7 +56,7 @@ export async function mochaGlobalSetup() {
   if (process.env.SEAPORT_JS_RPC_URL) return
 
   const port = await freePort()
-  anvil = spawn(
+  const node = spawn(
     "anvil",
     [
       "--port",
@@ -68,14 +72,31 @@ export async function mochaGlobalSetup() {
     ],
     { stdio: ["ignore", "ignore", "inherit"] },
   )
-  anvil.once("error", err => {
-    throw new Error(
-      `could not start anvil (${err.message}). Install Foundry: https://getfoundry.sh`,
-    )
+  anvil = node
+
+  // Fail setup as soon as anvil cannot start or exits, rather than throwing
+  // from an event handler or waiting out the RPC timeout.
+  let startupFailed = false
+  const failed = new Promise<never>((_, reject) => {
+    node.once("error", err => {
+      startupFailed = true
+      reject(
+        new Error(
+          `could not start anvil (${err.message}). Install Foundry: https://getfoundry.sh`,
+        ),
+      )
+    })
+    node.once("exit", (code, signal) => {
+      startupFailed = true
+      reject(new Error(`anvil exited during startup (${signal ?? code})`))
+    })
   })
 
   const url = `http://127.0.0.1:${port}`
-  await waitForRpc(url)
+  await Promise.race([waitForRpc(url, () => startupFailed), failed])
+  // Started: teardown kills anvil later, which must not reject anything.
+  node.removeAllListeners("error")
+  node.removeAllListeners("exit")
   process.env.SEAPORT_JS_RPC_URL = url
 }
 
