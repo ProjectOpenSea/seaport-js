@@ -13,13 +13,38 @@
     "url": "https://github.com/ProjectOpenSea/seaport-js/issues"
   },
   "type": "module",
-  "main": "lib/index.js",
+  "main": "./lib/index.cjs",
+  "module": "./lib/index.js",
+  "types": "./lib/index.d.cts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./lib/index.d.ts",
+        "default": "./lib/index.js"
+      },
+      "require": {
+        "types": "./lib/index.d.cts",
+        "default": "./lib/index.cjs"
+      }
+    },
+    "./abi": {
+      "import": {
+        "types": "./lib/abi.d.ts",
+        "default": "./lib/abi.js"
+      },
+      "require": {
+        "types": "./lib/abi.d.cts",
+        "default": "./lib/abi.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "sideEffects": false,
   "files": [
-    "lib",
-    "src"
+    "lib"
   ],
   "scripts": {
-    "build": "node -e \"require('fs').rmSync('lib', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node scripts/postbuild.mjs",
+    "build": "tsdown",
     "check-types": "npm run build:test-contracts && tsc --noEmit",
     "coverage": "c8 npm run test",
     "format": "biome format --write .",
@@ -31,9 +56,9 @@
     "pretest": "npm run build:test-contracts",
     "test": "mocha",
     "typecheck:examples": "tsc -p examples/tsconfig.json",
-    "build:test-contracts": "node scripts/build-test-contracts.mjs"
+    "build:test-contracts": "node scripts/build-test-contracts.mjs",
+    "check:package": "node scripts/check-package.mjs"
   },
-  "types": "lib/index.d.ts",
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
     "@rari-capital/solmate": "^6.4.0",
@@ -49,6 +74,7 @@
     "mocha": "^12.0.3",
     "seaport-core": "^1.6.7",
     "seaport-types": "1.6.3",
+    "tsdown": "^0.23.7",
     "tsx": "^4.23.5",
     "typescript": "^7.0.2",
     "viem": "2.58.4"
@@ -57,9 +83,12 @@
     "node": ">=22.0.0"
   },
   "overrides": {
-    "get-tsconfig": "4.14.3",
+    "tsx": {
+      "get-tsconfig": "4.14.3"
+    },
     "undici": "7.30.2",
-    "brace-expansion@2": "2.0.1"
+    "brace-expansion@2": "2.0.1",
+    "rolldown": "1.3.3"
   },
   "lint-staged": {
     "**/*.{ts,js,json}": [

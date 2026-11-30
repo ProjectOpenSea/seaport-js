@@ -20,6 +20,15 @@ To run a few spec files rather than the whole suite:
 ./test/utils/run-spec.sh test/tips.spec.ts
 ```
 
+## Building
+
+```
+npm run build
+npm run check:package
+```
+
+`npm run build` runs tsdown, which writes ESM (`lib/*.js`, `lib/*.d.ts`) and CommonJS (`lib/*.cjs`, `lib/*.d.cts`) for the two entry points in the `exports` map. `npm run check:package` loads the result through that map in both module systems, checks no built file imports `seaport-core`, and type-checks `scripts/package-smoke/consumer.ts` against the built declarations as an ESM and a CommonJS consumer. CI runs both.
+
 ## Contract ABIs
 
 The Seaport, ConduitController and Conduit ABIs come from the `seaport-core` package (`seaport-core/abi`), which builds them from the deployed contracts' sources. `src/abi` holds only what seaport-core does not have: the domain registry and the few ERC20, ERC721 and ERC1155 functions seaport-js calls, written by hand as `as const` arrays so viem can type every call.
