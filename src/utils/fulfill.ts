@@ -769,12 +769,6 @@ export function fulfillAvailableOrders({
       ...orderMetadata,
       // If we are supplying units to fill, we adjust the order by the minimum of the amount to fill and
       // the remaining order left to be fulfilled
-      // What is left of the order, which caps what all of its entries in the
-      // batch can take from the offerer together.
-      remainingOrder: mapOrderAmountsFromFilledStatus(orderMetadata.order, {
-        totalFilled: orderMetadata.orderStatus.totalFilled,
-        totalSize: orderMetadata.orderStatus.totalSize,
-      }),
       order: orderMetadata.unitsToFill
         ? mapOrderAmountsFromUnitsToFill(orderMetadata.order, {
             unitsToFill: orderMetadata.unitsToFill,
@@ -839,17 +833,20 @@ export function fulfillAvailableOrders({
     })
   }
 
+  const entriesSeaportFills = getEntriesSeaportFills(sanitizedOrdersMetadata)
+
   ordersMetadataWithAdjustedFills.forEach(
-    ({
-      order,
-      remainingOrder,
-      orderHash,
-      tips,
-      offerCriteria,
-      considerationCriteria,
-      offererBalancesAndApprovals,
-      offererOperator,
-    }) => {
+    (
+      {
+        order,
+        tips,
+        offerCriteria,
+        considerationCriteria,
+        offererBalancesAndApprovals,
+        offererOperator,
+      },
+      index,
+    ) => {
       const considerationIncludingTips = [
         ...order.parameters.consideration,
         ...tips,
@@ -892,21 +889,14 @@ export function fulfillAvailableOrders({
         },
       })
 
-      offeredByOrder.push({
-        orderHash,
-        offerer: order.parameters.offerer,
-        operator: offererOperator,
-        offeredAmounts: summedOffer,
-        remainingAmounts: getSummedTokenAndIdentifierAmounts({
-          items: remainingOrder.parameters.offer,
-          criterias: offerCriteria,
-          timeBasedItemParams: {
-            ...timeBasedItemParams,
-            isConsiderationItem: false,
-          },
-        }),
-        balancesAndApprovals: offererBalancesAndApprovals,
-      })
+      if (entriesSeaportFills[index]) {
+        offeredByOrder.push({
+          offerer: order.parameters.offerer,
+          operator: offererOperator,
+          offeredAmounts: summedOffer,
+          balancesAndApprovals: offererBalancesAndApprovals,
+        })
+      }
 
       if (offerItemsGoToFulfiller) {
         for (const [token, identifierToAmount] of Object.entries(summedOffer)) {
@@ -1217,6 +1207,40 @@ export const clampUnitsToRemaining = (
   const remaining = totalSize - totalFilled
 
   return BigInt(unitsToFill) > remaining ? remaining : unitsToFill
+}
+
+/**
+ * Whether Seaport fills each entry of a `fulfillAvailableAdvancedOrders` batch,
+ * for an order passed more than once.
+ *
+ * Seaport sizes every entry against the order's status before the batch, then
+ * skips an entry that would take the order past whole rather than shrinking it
+ * to fit. So the same listing passed twice transfers once, while two entries for
+ * separate units of a partially fillable order (a collection offer filled with a
+ * different NFT for each unit) both transfer when both fit in what is left.
+ */
+export const getEntriesSeaportFills = (
+  entries: {
+    orderHash: string
+    unitsToFill?: BigNumberish
+    orderStatus: Pick<OrderStatus, "totalFilled" | "totalSize">
+  }[],
+): boolean[] => {
+  const filledInBatch = new Map<string, bigint>()
+
+  return entries.map(
+    ({ orderHash, unitsToFill, orderStatus: { totalFilled, totalSize } }) => {
+      const filled = filledInBatch.get(orderHash) ?? totalFilled
+      const units = unitsToFill ? BigInt(unitsToFill) : totalSize - totalFilled
+
+      if (filled + units > totalSize) {
+        return false
+      }
+
+      filledInBatch.set(orderHash, filled + units)
+      return true
+    },
+  )
 }
 
 export const getAdvancedOrderNumeratorDenominator = (
