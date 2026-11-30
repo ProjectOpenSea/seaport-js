@@ -33,6 +33,14 @@ describe("Seaport client types", () => {
       new Seaport({
         publicClient: createPublicClient({ chain: zksync, transport }),
       }),
+      // A wallet client extended with public actions, used for both roles.
+      new Seaport({
+        publicClient: createWalletClient({
+          chain: base,
+          transport,
+          account,
+        }).extend(publicActions),
+      }),
       new Seaport({
         publicClient: createPublicClient({ chain: mainnet, transport }),
         walletClient: createWalletClient({
@@ -42,6 +50,6 @@ describe("Seaport client types", () => {
         }).extend(publicActions),
       }),
     ]
-    expect(instances).to.have.length(5)
+    expect(instances).to.have.length(6)
   })
 })
