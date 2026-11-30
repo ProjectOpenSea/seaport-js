@@ -1274,12 +1274,15 @@ export class Seaport {
 
     const fulfillerOperator = this._getConduit(conduitKey)
 
-    const allOfferItems = fulfillOrderDetails.flatMap(
-      ({ order }) => order.parameters.offer,
+    // Criteria are matched to items by object identity, so an order passed
+    // twice, such as a collection offer filled with a different NFT for each
+    // unit, needs its own copy of each item to keep its own criteria.
+    const allOfferItems = fulfillOrderDetails.flatMap(({ order }) =>
+      order.parameters.offer.map(item => ({ ...item })),
     )
 
-    const allConsiderationItems = fulfillOrderDetails.flatMap(
-      ({ order }) => order.parameters.consideration,
+    const allConsiderationItems = fulfillOrderDetails.flatMap(({ order }) =>
+      order.parameters.consideration.map(item => ({ ...item })),
     )
     const allTipItems = fulfillOrderDetails.map(({ tips = [] }) =>
       tips.map(tip => ({

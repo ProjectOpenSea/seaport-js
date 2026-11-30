@@ -395,10 +395,11 @@ export const validateCumulativeFulfillerBalances = ({
  * goes for an allowance: approving the exact amount of each bid leaves one
  * allowance the size of the last bid, not the sum.
  *
- * An order listed more than once counts once, at its largest entry. Seaport
- * fills the entries in turn and skips or clamps whatever an earlier entry
- * already filled, so the offerer gives up at least that much and at most the
- * order's remainder. Summing the entries would reject a batch that settles.
+ * An order listed more than once counts the sum of its entries, up to what is
+ * left of the order. Seaport fills the entries in turn and clamps or skips
+ * whatever an earlier entry already filled, so entries for separate units of a
+ * partially fillable order (a collection offer filled with a different NFT for
+ * each unit) all transfer, while the same listing passed twice transfers once.
  */
 export const validateCumulativeOffererBalancesAndApprovals = (
   orders: {
@@ -406,6 +407,8 @@ export const validateCumulativeOffererBalancesAndApprovals = (
     offerer: string
     operator: string
     offeredAmounts: Record<string, Record<string, bigint>>
+    /** What the order offers for all of its remaining units. */
+    remainingAmounts: Record<string, Record<string, bigint>>
     balancesAndApprovals: BalancesAndApprovals
   }[],
 ) => {
@@ -417,9 +420,9 @@ export const validateCumulativeOffererBalancesAndApprovals = (
       balancesAndApprovals: BalancesAndApprovals
     }
   >()
-  // Largest amount each order offers, per token and identifier, across its
-  // entries in the batch.
-  const largestPerOrder = new Map<
+  // What each order's entries in the batch take from the offerer so far, per
+  // token and identifier.
+  const countedPerOrder = new Map<
     string,
     Record<string, Record<string, bigint>>
   >()
@@ -435,23 +438,27 @@ export const validateCumulativeOffererBalancesAndApprovals = (
     offerers.set(offererKey, offerer)
 
     const orderKey = `${offererKey}-${order.orderHash.toLowerCase()}`
-    const largest = largestPerOrder.get(orderKey) ?? {}
+    const countedForOrder = countedPerOrder.get(orderKey) ?? {}
     for (const [token, identifierToAmount] of Object.entries(
       order.offeredAmounts,
     )) {
       for (const [identifier, amount] of Object.entries(identifierToAmount)) {
-        const counted = largest[token]?.[identifier] ?? 0n
-        if (amount <= counted) {
+        const counted = countedForOrder[token]?.[identifier] ?? 0n
+        const remaining =
+          order.remainingAmounts[token]?.[identifier] ?? counted + amount
+        const total =
+          counted + amount < remaining ? counted + amount : remaining
+        if (total <= counted) {
           continue
         }
-        largest[token] ??= {}
-        largest[token][identifier] = amount
+        countedForOrder[token] ??= {}
+        countedForOrder[token][identifier] = total
         offerer.offeredAmounts[token] ??= {}
         offerer.offeredAmounts[token][identifier] =
-          (offerer.offeredAmounts[token][identifier] ?? 0n) + amount - counted
+          (offerer.offeredAmounts[token][identifier] ?? 0n) + total - counted
       }
     }
-    largestPerOrder.set(orderKey, largest)
+    countedPerOrder.set(orderKey, countedForOrder)
   }
 
   for (const {
