@@ -769,6 +769,12 @@ export function fulfillAvailableOrders({
       ...orderMetadata,
       // If we are supplying units to fill, we adjust the order by the minimum of the amount to fill and
       // the remaining order left to be fulfilled
+      // What is left of the order, which caps what all of its entries in the
+      // batch can take from the offerer together.
+      remainingOrder: mapOrderAmountsFromFilledStatus(orderMetadata.order, {
+        totalFilled: orderMetadata.orderStatus.totalFilled,
+        totalSize: orderMetadata.orderStatus.totalSize,
+      }),
       order: orderMetadata.unitsToFill
         ? mapOrderAmountsFromUnitsToFill(orderMetadata.order, {
             unitsToFill: orderMetadata.unitsToFill,
@@ -836,6 +842,7 @@ export function fulfillAvailableOrders({
   ordersMetadataWithAdjustedFills.forEach(
     ({
       order,
+      remainingOrder,
       orderHash,
       tips,
       offerCriteria,
@@ -890,6 +897,14 @@ export function fulfillAvailableOrders({
         offerer: order.parameters.offerer,
         operator: offererOperator,
         offeredAmounts: summedOffer,
+        remainingAmounts: getSummedTokenAndIdentifierAmounts({
+          items: remainingOrder.parameters.offer,
+          criterias: offerCriteria,
+          timeBasedItemParams: {
+            ...timeBasedItemParams,
+            isConsiderationItem: false,
+          },
+        }),
         balancesAndApprovals: offererBalancesAndApprovals,
       })
 
