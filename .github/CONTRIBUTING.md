@@ -12,14 +12,14 @@ Then, run `npm install`. The tests also need [Foundry](https://getfoundry.sh) (`
 npm run test
 ```
 
-This compiles the contracts with `forge build`, generates test bindings into `test/typechain-types`, starts a local `anvil` node, and runs the suite with mocha. To use a node you started yourself, set `SEAPORT_JS_RPC_URL`. Start it with `anvil --chain-id 1 --accounts 20 --disable-code-size-limit` to match the node the suite starts.
+This compiles the test contracts with `forge build`, writes their ABIs and bytecode to `test/utils/artifacts.ts` (gitignored), starts a local `anvil` node, and runs the suite with mocha against it through viem's test, public and wallet clients. To use a node you started yourself, set `SEAPORT_JS_RPC_URL`. Start it with `anvil --chain-id 1 --accounts 20 --disable-code-size-limit` to match the node the suite starts.
+
+To run a few spec files rather than the whole suite:
+
+```
+./test/utils/run-spec.sh test/tips.spec.ts
+```
 
 ## Contract ABIs
 
-`src/abi` and `src/typechain-types` are generated from the Seaport contracts and committed, so the library build is plain `tsc`. After changing a contract or bumping `seaport-core`, regenerate them:
-
-```
-npm run generate:bindings
-```
-
-CI fails when the committed files differ from a fresh build.
+The Seaport, ConduitController and Conduit ABIs come from the `seaport-core` package (`seaport-core/abi`), which builds them from the deployed contracts' sources. `src/abi` holds only what seaport-core does not have: the domain registry and the few ERC20, ERC721 and ERC1155 functions seaport-js calls, written by hand as `as const` arrays so viem can type every call.

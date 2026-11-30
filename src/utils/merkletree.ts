@@ -1,9 +1,9 @@
-import { concat, type Hex, keccak256, numberToHex } from "viem"
+import { concat, type Hex, keccak256, numberToHex, zeroHash } from "viem"
 
 // Left-pads the identifier to a full 32 byte word before hashing, which is the
 // preimage Seaport verifies criteria proofs against.
-const hashIdentifier = (identifier: bigint | string): Hex =>
-  keccak256(numberToHex(BigInt(identifier), { size: 32 }))
+const hashIdentifier = (identifier: bigint): Hex =>
+  keccak256(numberToHex(identifier, { size: 32 }))
 
 // Seaport's criteria proof check hashes each pair in ascending order, so the
 // tree does too.
@@ -22,7 +22,7 @@ const hashSortedPair = (a: Hex, b: Hex): Hex =>
 export class MerkleTree {
   private readonly layers: Hex[][]
 
-  constructor(identifiers: readonly (bigint | string)[]) {
+  constructor(identifiers: readonly bigint[]) {
     const leaves = identifiers
       .map(hashIdentifier)
       .sort((a, b) =>
@@ -44,7 +44,7 @@ export class MerkleTree {
     }
   }
 
-  getProof(identifier: bigint | string): Hex[] {
+  getProof(identifier: bigint): Hex[] {
     // With a duplicate identifier, prove the last copy, as merkletreejs did.
     // Any copy verifies onchain, but this keeps proofs byte-identical to 5.x.
     let index = this.layers[0].lastIndexOf(hashIdentifier(identifier))
@@ -63,8 +63,12 @@ export class MerkleTree {
     return proof
   }
 
-  getRoot() {
+  /**
+   * The root to use as an item's criteria. An empty tree has the zero root,
+   * which Seaport reads as "any token in the collection".
+   */
+  getRoot(): Hex {
     const top = this.layers[this.layers.length - 1]
-    return top.length ? top[0] : "0"
+    return top.length ? top[0] : zeroHash
   }
 }

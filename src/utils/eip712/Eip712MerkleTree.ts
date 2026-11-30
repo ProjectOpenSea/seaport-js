@@ -1,13 +1,22 @@
-import { AbiCoder, TypedDataEncoder } from "ethers"
-import { concat, type Hex, keccak256, toHex } from "viem"
-import type { EIP712TypeDefinitions } from "./defaults"
-import { DefaultGetter } from "./defaults"
+import {
+  concat,
+  encodeAbiParameters,
+  type Hex,
+  hashStruct,
+  keccak256,
+  toHex,
+} from "viem"
+import { type EIP712TypeDefinitions, getDefaultValue } from "./defaults"
 import { chunk, fillArray } from "./utils"
 
 type BulkOrderElements<T> =
   | [T, T]
   | [BulkOrderElements<T>, BulkOrderElements<T>]
 
+/**
+ * A bulk order signature as Seaport reads it: the 64 or 65 byte signature, the
+ * order's three byte index in the tree, then the proof as a fixed uint256 array.
+ */
 const encodeProof = (
   key: number,
   proof: Hex[],
@@ -16,10 +25,10 @@ const encodeProof = (
   concat([
     signature,
     toHex(key, { size: 3 }),
-    AbiCoder.defaultAbiCoder().encode(
-      [`uint256[${proof.length}]`],
-      [proof],
-    ) as Hex,
+    encodeAbiParameters(
+      [{ type: `uint256[${proof.length}]` }],
+      [proof.map(node => BigInt(node))],
+    ),
   ])
 
 /**
@@ -42,10 +51,8 @@ const buildLayers = (leaves: Hex[]): Hex[][] => {
 
 export class Eip712MerkleTree<BaseType extends Record<string, any> = any> {
   private readonly layers: Hex[][]
-  private leafHasher: (value: any) => Hex
-  defaultNode: BaseType
-  defaultLeaf: Hex
-  encoder: TypedDataEncoder
+  readonly defaultNode: BaseType
+  readonly defaultLeaf: Hex
 
   get completedSize() {
     return 2 ** this.depth
@@ -53,14 +60,13 @@ export class Eip712MerkleTree<BaseType extends Record<string, any> = any> {
 
   /** Returns the array of elements in the tree, padded to the complete size with empty items. */
   getCompleteElements() {
-    const elements = this.elements
-    return fillArray([...elements], this.completedSize, this.defaultNode)
+    return fillArray([...this.elements], this.completedSize, this.defaultNode)
   }
 
   /** Returns the array of leaf nodes in the tree, padded to the complete size with default hashes. */
   getCompleteLeaves() {
-    const leaves = this.elements.map(this.leafHasher)
-    return fillArray([...leaves], this.completedSize, this.defaultLeaf)
+    const leaves = this.elements.map(element => this.hashLeaf(element))
+    return fillArray(leaves, this.completedSize, this.defaultLeaf)
   }
 
   get root(): Hex {
@@ -78,9 +84,9 @@ export class Eip712MerkleTree<BaseType extends Record<string, any> = any> {
     return { leaf, proof, root: this.root }
   }
 
-  getEncodedProofAndSignature(i: number, signature: string) {
+  getEncodedProofAndSignature(i: number, signature: Hex) {
     const { proof } = this.getProof(i)
-    return encodeProof(i, proof, signature as Hex)
+    return encodeProof(i, proof, signature)
   }
 
   getDataToSign(): BulkOrderElements<BaseType> {
@@ -91,19 +97,23 @@ export class Eip712MerkleTree<BaseType extends Record<string, any> = any> {
     return layer
   }
 
+  private hashLeaf(element: BaseType): Hex {
+    return hashStruct({
+      data: element,
+      primaryType: this.leafType,
+      types: this.types as any,
+    })
+  }
+
   constructor(
-    public types: EIP712TypeDefinitions,
-    public rootType: string,
-    public leafType: string,
-    public elements: BaseType[],
-    public depth: number,
+    public readonly types: EIP712TypeDefinitions,
+    public readonly rootType: string,
+    public readonly leafType: string,
+    public readonly elements: BaseType[],
+    public readonly depth: number,
   ) {
-    const encoder = TypedDataEncoder.from(types)
-    this.encoder = encoder
-    this.leafHasher = (leaf: BaseType) =>
-      encoder.hashStruct(leafType, leaf) as Hex
-    this.defaultNode = DefaultGetter.from(types, leafType)
-    this.defaultLeaf = this.leafHasher(this.defaultNode)
+    this.defaultNode = getDefaultValue(types, leafType)
+    this.defaultLeaf = this.hashLeaf(this.defaultNode)
     this.layers = buildLayers(this.getCompleteLeaves())
   }
 }

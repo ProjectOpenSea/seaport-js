@@ -11,8 +11,8 @@ import { getMaximumSizeForOrder } from "../src/utils/item"
 // test (getMaximumSizeForOrder / getAdvancedOrderNumeratorDenominator only read
 // offer/consideration start & end amounts).
 const orderWithAmounts = (
-  offerAmounts: string[],
-  considerationAmounts: string[],
+  offerAmounts: bigint[],
+  considerationAmounts: bigint[],
 ): Order =>
   ({
     parameters: {
@@ -33,8 +33,8 @@ describe("units-to-fill validation (getAdvancedOrderNumeratorDenominator)", () =
   // no common divisor, so maxUnits collapses to 1. This is the scenario from
   // https://github.com/ProjectOpenSea/seaport-js/issues/904
   const feedErc721 = orderWithAmounts(
-    ["1"],
-    ["9750000000000000000", "250000000000000000"],
+    [1n],
+    [9750000000000000000n, 250000000000000000n],
   )
 
   it("reports maxUnits of 1 for a fee'd ERC721 (non-partially-fillable)", () => {
@@ -49,7 +49,7 @@ describe("units-to-fill validation (getAdvancedOrderNumeratorDenominator)", () =
       denominator: 1n,
     })
     // Explicitly filling the single available unit is also a full fill.
-    expect(getAdvancedOrderNumeratorDenominator(feedErc721, 1)).to.deep.eq({
+    expect(getAdvancedOrderNumeratorDenominator(feedErc721, 1n)).to.deep.eq({
       numerator: 1n,
       denominator: 1n,
     })
@@ -57,10 +57,10 @@ describe("units-to-fill validation (getAdvancedOrderNumeratorDenominator)", () =
 
   it("computes an exact fraction for a valid partial fill", () => {
     // ERC1155 amount 6 with cleanly divisible amounts => maxUnits 6.
-    const partiallyFillable = orderWithAmounts(["6"], ["12", "6"])
+    const partiallyFillable = orderWithAmounts([6n], [12n, 6n])
     expect(getMaximumSizeForOrder(partiallyFillable)).to.eq(6n)
     expect(
-      getAdvancedOrderNumeratorDenominator(partiallyFillable, 4),
+      getAdvancedOrderNumeratorDenominator(partiallyFillable, 4n),
     ).to.deep.eq({ numerator: 2n, denominator: 3n })
   })
 
@@ -68,7 +68,7 @@ describe("units-to-fill validation (getAdvancedOrderNumeratorDenominator)", () =
     // Requesting 2 units of an order that can only be filled as a whole would
     // previously produce numerator/denominator 2/1 (an over-fill) and revert
     // on-chain with an opaque NoSpecifiedOrdersAvailable error.
-    expect(() => getAdvancedOrderNumeratorDenominator(feedErc721, 2)).to.throw(
+    expect(() => getAdvancedOrderNumeratorDenominator(feedErc721, 2n)).to.throw(
       "Cannot fill 2 units: this order is only divisible into 1 unit(s)",
     )
   })
@@ -79,7 +79,7 @@ describe("units-to-fill validation (getAdvancedOrderNumeratorDenominator)", () =
 describe("units-to-fill on orders that do not allow partial fills", () => {
   // 10 units of an ERC1155 for 10 ETH, so maxUnits is 10.
   const withOrderType = (orderType: OrderType): Order => {
-    const order = orderWithAmounts(["10"], ["10000000000000000000"])
+    const order = orderWithAmounts([10n], [10000000000000000000n])
     return {
       ...order,
       parameters: { ...order.parameters, orderType },
@@ -89,7 +89,7 @@ describe("units-to-fill on orders that do not allow partial fills", () => {
   for (const orderType of [OrderType.FULL_OPEN, OrderType.FULL_RESTRICTED]) {
     it(`rejects part of a ${OrderType[orderType]} order`, () => {
       expect(() =>
-        getAdvancedOrderNumeratorDenominator(withOrderType(orderType), 5),
+        getAdvancedOrderNumeratorDenominator(withOrderType(orderType), 5n),
       ).to.throw(
         "Cannot fill 5 of 10 units: this order does not allow partial fills, so it can only be filled whole.",
       )
@@ -97,7 +97,7 @@ describe("units-to-fill on orders that do not allow partial fills", () => {
 
     it(`still fills all units of a ${OrderType[orderType]} order as 1/1`, () => {
       expect(
-        getAdvancedOrderNumeratorDenominator(withOrderType(orderType), 10),
+        getAdvancedOrderNumeratorDenominator(withOrderType(orderType), 10n),
       ).to.deep.eq({ numerator: 1n, denominator: 1n })
       expect(
         getAdvancedOrderNumeratorDenominator(withOrderType(orderType)),
@@ -111,7 +111,7 @@ describe("units-to-fill on orders that do not allow partial fills", () => {
   ]) {
     it(`still splits a ${OrderType[orderType]} order`, () => {
       expect(
-        getAdvancedOrderNumeratorDenominator(withOrderType(orderType), 5),
+        getAdvancedOrderNumeratorDenominator(withOrderType(orderType), 5n),
       ).to.deep.eq({ numerator: 1n, denominator: 2n })
     })
   }
@@ -122,20 +122,20 @@ describe("units-to-fill on orders that do not allow partial fills", () => {
 // scaled to the order's max units by scaleOrderStatusToMaxUnits.
 describe("clamping units to what remains", () => {
   it("leaves a request that fits inside the remainder alone", () => {
-    expect(clampUnitsToRemaining(3, { totalFilled: 6n, totalSize: 10n })).to.eq(
-      3,
-    )
+    expect(
+      clampUnitsToRemaining(3n, { totalFilled: 6n, totalSize: 10n }),
+    ).to.eq(3n)
   })
 
   it("caps a request that runs past the remainder", () => {
-    expect(clampUnitsToRemaining(8, { totalFilled: 6n, totalSize: 10n })).to.eq(
-      4n,
-    )
+    expect(
+      clampUnitsToRemaining(8n, { totalFilled: 6n, totalSize: 10n }),
+    ).to.eq(4n)
   })
 
   it("caps to the remainder when the whole rest is requested", () => {
     expect(
-      clampUnitsToRemaining(10, { totalFilled: 6n, totalSize: 10n }),
+      clampUnitsToRemaining(10n, { totalFilled: 6n, totalSize: 10n }),
     ).to.eq(4n)
   })
 
@@ -144,7 +144,7 @@ describe("clamping units to what remains", () => {
     // there is a caller error and stays with
     // getAdvancedOrderNumeratorDenominator to reject.
     expect(
-      clampUnitsToRemaining(99, { totalFilled: 0n, totalSize: 10n }),
-    ).to.eq(99)
+      clampUnitsToRemaining(99n, { totalFilled: 0n, totalSize: 10n }),
+    ).to.eq(99n)
   })
 })

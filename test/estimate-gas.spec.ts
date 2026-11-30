@@ -1,6 +1,5 @@
 import { expect } from "chai"
-import type { JsonRpcSigner } from "ethers"
-import { parseEther } from "ethers"
+import { type Address, parseEther } from "viem"
 import { ItemType } from "../src/constants"
 import type { OrderWithCounter } from "../src/types"
 import { getTagFromDomain } from "../src/utils/usecase"
@@ -8,28 +7,28 @@ import { OPENSEA_DOMAIN } from "./utils/constants"
 import { describeWithFixture } from "./utils/setup"
 
 describeWithFixture("estimateGas on a domain tagged call", fixture => {
-  let offerer: JsonRpcSigner
+  let offerer: Address
   let order: OrderWithCounter
 
   beforeEach(async () => {
-    const { ethers, seaport, testErc721 } = fixture
-    ;[offerer] = await ethers.getSigners()
+    const { accounts, seaport, testErc721 } = fixture
+    ;[offerer] = accounts
 
-    await testErc721.mint(await offerer.getAddress(), "1")
+    await testErc721.write.mint([offerer, 1n])
 
     const { executeAllActions } = await seaport.createOrder({
-      startTime: "0",
+      startTime: 0n,
       offer: [
         {
           itemType: ItemType.ERC721,
-          token: await testErc721.getAddress(),
-          identifier: "1",
+          token: testErc721.address,
+          identifier: 1n,
         },
       ],
       consideration: [
         {
-          amount: parseEther("1").toString(),
-          recipient: await offerer.getAddress(),
+          amount: parseEther("1"),
+          recipient: offerer,
         },
       ],
     })
@@ -38,35 +37,38 @@ describeWithFixture("estimateGas on a domain tagged call", fixture => {
   })
 
   it("covers the gas the appended domain tag costs", async () => {
-    const { seaport } = fixture
+    const { seaport, publicClient } = fixture
 
-    const methods = seaport.validate(
-      [order],
-      await offerer.getAddress(),
-      OPENSEA_DOMAIN,
-    )
+    const methods = seaport.validate([order], {
+      account: offerer,
+      domain: OPENSEA_DOMAIN,
+    })
 
     // The tag rides along on the calldata transact sends, so the estimate has
     // to account for it or it cannot be used as a gas limit.
     const transaction = await methods.buildTransaction()
     expect(transaction.data).to.match(
-      new RegExp(`${getTagFromDomain(OPENSEA_DOMAIN)}$`),
+      new RegExp(`${getTagFromDomain(OPENSEA_DOMAIN).slice(2)}$`),
     )
 
     const estimate = await methods.estimateGas()
-    const receipt = await (await methods.transact()).wait()
+    const receipt = await publicClient.waitForTransactionReceipt({
+      hash: await methods.transact(),
+    })
 
-    expect(estimate).to.be.gte(receipt!.gasUsed)
+    expect(estimate).to.be.gte(receipt.gasUsed)
   })
 
   it("leaves an untagged call estimating the same as before", async () => {
-    const { seaport } = fixture
+    const { seaport, publicClient } = fixture
 
-    const methods = seaport.validate([order], await offerer.getAddress())
+    const methods = seaport.validate([order], { account: offerer })
 
     const estimate = await methods.estimateGas()
-    const receipt = await (await methods.transact()).wait()
+    const receipt = await publicClient.waitForTransactionReceipt({
+      hash: await methods.transact(),
+    })
 
-    expect(estimate).to.be.gte(receipt!.gasUsed)
+    expect(estimate).to.be.gte(receipt.gasUsed)
   })
 })

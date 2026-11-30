@@ -1,5 +1,6 @@
 import { expect } from "chai"
-import { parseEther } from "ethers"
+import { decodeFunctionData, getAddress, parseEther } from "viem"
+import { seaportAbi } from "../src/abi"
 import { ItemType, MAX_INT } from "../src/constants"
 import type {
   ApprovalAction,
@@ -13,31 +14,31 @@ describeWithFixture(
   "As a user I want to approve an order onchain instead of signing it",
   fixture => {
     it("exposes the built order components without requesting a signature", async () => {
-      const { seaport, testErc721, ethers } = fixture
+      const { seaport, testErc721 } = fixture
 
-      const [offerer, zone] = await ethers.getSigners()
-      const nftId = "1"
-      await testErc721.mint(await offerer.getAddress(), nftId)
+      const [offerer, zone] = fixture.accounts
+      const nftId = 1n
+      await testErc721.write.mint([offerer, nftId])
       const salt = generateRandomSalt()
 
       const useCase = await seaport.createOrder({
-        startTime: "0",
-        endTime: MAX_INT.toString(),
+        startTime: 0n,
+        endTime: MAX_INT,
         salt,
         offer: [
           {
             itemType: ItemType.ERC721,
-            token: await testErc721.getAddress(),
+            token: testErc721.address,
             identifier: nftId,
           },
         ],
         consideration: [
           {
-            amount: parseEther("10").toString(),
-            recipient: await offerer.getAddress(),
+            amount: parseEther("10"),
+            recipient: offerer,
           },
         ],
-        fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+        fees: [{ recipient: zone, basisPoints: 250 }],
       })
 
       const createOrderAction = useCase.actions[
@@ -50,27 +51,27 @@ describeWithFixture(
     })
 
     it("runs approvals without performing the final action", async () => {
-      const { seaportContract, seaport, testErc721, ethers } = fixture
+      const { seaportContract, seaport, testErc721 } = fixture
 
-      const [offerer] = await ethers.getSigners()
-      const nftId = "1"
-      await testErc721.mint(await offerer.getAddress(), nftId)
+      const [offerer] = fixture.accounts
+      const nftId = 1n
+      await testErc721.write.mint([offerer, nftId])
 
       const useCase = await seaport.createOrder({
-        startTime: "0",
-        endTime: MAX_INT.toString(),
+        startTime: 0n,
+        endTime: MAX_INT,
         salt: generateRandomSalt(),
         offer: [
           {
             itemType: ItemType.ERC721,
-            token: await testErc721.getAddress(),
+            token: testErc721.address,
             identifier: nftId,
           },
         ],
         consideration: [
           {
-            amount: parseEther("10").toString(),
-            recipient: await offerer.getAddress(),
+            amount: parseEther("10"),
+            recipient: offerer,
           },
         ],
       })
@@ -78,51 +79,50 @@ describeWithFixture(
       const approvalAction = useCase.actions[0] as ApprovalAction
       expect(approvalAction.type).to.equal("approval")
       expect(
-        await testErc721.isApprovedForAll(
-          await offerer.getAddress(),
-          await seaportContract.getAddress(),
-        ),
+        await testErc721.read.isApprovedForAll([
+          offerer,
+          seaportContract.address,
+        ]),
       ).to.be.false
 
       await useCase.executeApprovals()
 
       expect(
-        await testErc721.isApprovedForAll(
-          await offerer.getAddress(),
-          await seaportContract.getAddress(),
-        ),
+        await testErc721.read.isApprovedForAll([
+          offerer,
+          seaportContract.address,
+        ]),
       ).to.be.true
     })
 
     it("rejects exactApproval for an unapproved criteria-based ERC721", async () => {
-      const { seaport, testErc721, ethers } = fixture
+      const { seaport, testErc721 } = fixture
 
-      const [offerer] = await ethers.getSigners()
-      const nftId = "1"
-      await testErc721.mint(await offerer.getAddress(), nftId)
+      const [offerer] = fixture.accounts
+      const nftId = 1n
+      await testErc721.write.mint([offerer, nftId])
 
       await expect(
         seaport.createOrder(
           {
-            startTime: "0",
-            endTime: MAX_INT.toString(),
+            startTime: 0n,
+            endTime: MAX_INT,
             salt: generateRandomSalt(),
             offer: [
               {
                 itemType: ItemType.ERC721,
-                token: await testErc721.getAddress(),
+                token: testErc721.address,
                 identifiers: [nftId],
               },
             ],
             consideration: [
               {
-                amount: parseEther("10").toString(),
-                recipient: await offerer.getAddress(),
+                amount: parseEther("10"),
+                recipient: offerer,
               },
             ],
           },
-          await offerer.getAddress(),
-          true,
+          { account: offerer, exactApproval: true },
         ),
       ).to.be.rejectedWith(
         "Exact approval is not available for a criteria-based ERC721 order",
@@ -130,37 +130,33 @@ describeWithFixture(
     })
 
     it("allows exactApproval for a criteria-based ERC721 already approved for all", async () => {
-      const { seaportContract, seaport, testErc721, ethers } = fixture
+      const { seaportContract, seaport, testErc721 } = fixture
 
-      const [offerer] = await ethers.getSigners()
-      const nftId = "1"
-      await testErc721.mint(await offerer.getAddress(), nftId)
-      await testErc721.setApprovalForAll(
-        await seaportContract.getAddress(),
-        true,
-      )
+      const [offerer] = fixture.accounts
+      const nftId = 1n
+      await testErc721.write.mint([offerer, nftId])
+      await testErc721.write.setApprovalForAll([seaportContract.address, true])
 
       const useCase = await seaport.createOrder(
         {
-          startTime: "0",
-          endTime: MAX_INT.toString(),
+          startTime: 0n,
+          endTime: MAX_INT,
           salt: generateRandomSalt(),
           offer: [
             {
               itemType: ItemType.ERC721,
-              token: await testErc721.getAddress(),
+              token: testErc721.address,
               identifiers: [nftId],
             },
           ],
           consideration: [
             {
-              amount: parseEther("10").toString(),
-              recipient: await offerer.getAddress(),
+              amount: parseEther("10"),
+              recipient: offerer,
             },
           ],
         },
-        await offerer.getAddress(),
-        true,
+        { account: offerer, exactApproval: true },
       )
 
       expect(useCase.actions).to.have.lengthOf(1)
@@ -168,36 +164,35 @@ describeWithFixture(
     })
 
     it("rejects exactApproval for a criteria-based ERC721 in a bulk order", async () => {
-      const { seaport, testErc721, ethers } = fixture
+      const { seaport, testErc721 } = fixture
 
-      const [offerer] = await ethers.getSigners()
-      const nftId = "1"
-      await testErc721.mint(await offerer.getAddress(), nftId)
+      const [offerer] = fixture.accounts
+      const nftId = 1n
+      await testErc721.write.mint([offerer, nftId])
 
       await expect(
         seaport.createBulkOrders(
           [
             {
-              startTime: "0",
-              endTime: MAX_INT.toString(),
+              startTime: 0n,
+              endTime: MAX_INT,
               salt: generateRandomSalt(),
               offer: [
                 {
                   itemType: ItemType.ERC721,
-                  token: await testErc721.getAddress(),
+                  token: testErc721.address,
                   identifiers: [nftId],
                 },
               ],
               consideration: [
                 {
-                  amount: parseEther("10").toString(),
-                  recipient: await offerer.getAddress(),
+                  amount: parseEther("10"),
+                  recipient: offerer,
                 },
               ],
             },
           ],
-          await offerer.getAddress(),
-          true,
+          { account: offerer, exactApproval: true },
         ),
       ).to.be.rejectedWith(
         "Exact approval is not available for a criteria-based ERC721 order",
@@ -205,27 +200,27 @@ describeWithFixture(
     })
 
     it("validates the order onchain from the exposed components", async () => {
-      const { seaport, testErc721, ethers } = fixture
+      const { seaport, publicClient, testErc721 } = fixture
 
-      const [offerer] = await ethers.getSigners()
-      const nftId = "1"
-      await testErc721.mint(await offerer.getAddress(), nftId)
+      const [offerer] = fixture.accounts
+      const nftId = 1n
+      await testErc721.write.mint([offerer, nftId])
 
       const useCase = await seaport.createOrder({
-        startTime: "0",
-        endTime: MAX_INT.toString(),
+        startTime: 0n,
+        endTime: MAX_INT,
         salt: generateRandomSalt(),
         offer: [
           {
             itemType: ItemType.ERC721,
-            token: await testErc721.getAddress(),
+            token: testErc721.address,
             identifier: nftId,
           },
         ],
         consideration: [
           {
-            amount: parseEther("10").toString(),
-            recipient: await offerer.getAddress(),
+            amount: parseEther("10"),
+            recipient: offerer,
           },
         ],
       })
@@ -241,39 +236,38 @@ describeWithFixture(
 
       // An empty signature is what makes this worth having: Seaport takes the
       // offerer sending the transaction as proof they approved the order.
-      const transaction = await seaport
-        .validate(
-          [{ parameters: orderComponents, signature: "0x" }],
-          await offerer.getAddress(),
-        )
+      const hash = await seaport
+        .validate([{ parameters: orderComponents, signature: "0x" }], {
+          account: offerer,
+        })
         .transact()
-      await transaction.wait()
+      await publicClient.waitForTransactionReceipt({ hash })
 
       expect((await seaport.getOrderStatus(orderHash)).isValidated).to.be.true
     })
 
     it("exposes components for every order in a bulk use case, in input order", async () => {
-      const { seaport, testErc721, ethers } = fixture
+      const { seaport, testErc721 } = fixture
 
-      const [offerer] = await ethers.getSigners()
-      await testErc721.mint(await offerer.getAddress(), "1")
-      await testErc721.mint(await offerer.getAddress(), "2")
+      const [offerer] = fixture.accounts
+      await testErc721.write.mint([offerer, 1n])
+      await testErc721.write.mint([offerer, 2n])
 
-      const inputs = ["1", "2"].map(identifier => ({
-        startTime: "0",
-        endTime: MAX_INT.toString(),
+      const inputs = [1n, 2n].map(identifier => ({
+        startTime: 0n,
+        endTime: MAX_INT,
         salt: generateRandomSalt(),
         offer: [
           {
             itemType: ItemType.ERC721 as const,
-            token: testErc721.target as string,
+            token: testErc721.address,
             identifier,
           },
         ],
         consideration: [
           {
-            amount: parseEther("10").toString(),
-            recipient: offerer.address,
+            amount: parseEther("10"),
+            recipient: offerer,
           },
         ],
       }))
@@ -288,7 +282,7 @@ describeWithFixture(
         bulkAction.orderComponents.map(
           components => components.offer[0].identifierOrCriteria,
         ),
-      ).to.deep.equal(["1", "2"])
+      ).to.deep.equal([1n, 2n])
 
       const signed = await bulkAction.createBulkOrders()
       expect(bulkAction.orderComponents).to.deep.equal(
@@ -297,110 +291,106 @@ describeWithFixture(
     })
 
     describe("an ERC721 approved one token at a time by exactApproval", () => {
-      const nftId = "1"
+      const nftId = 1n
 
       // Lists nftId with exactApproval, which approves Seaport for that one
       // token only, and leaves the collection unapproved.
       const createExactApprovalListing = async () => {
-        const { seaport, seaportContract, testErc721, ethers } = fixture
-        const [offerer] = await ethers.getSigners()
-        await testErc721.mint(await offerer.getAddress(), nftId)
+        const { seaport, seaportContract, testErc721 } = fixture
+        const [offerer] = fixture.accounts
+        await testErc721.write.mint([offerer, nftId])
 
         const useCase = await seaport.createOrder(
           {
             offer: [
               {
                 itemType: ItemType.ERC721,
-                token: await testErc721.getAddress(),
+                token: testErc721.address,
                 identifier: nftId,
               },
             ],
             consideration: [
               {
-                amount: parseEther("1").toString(),
-                recipient: await offerer.getAddress(),
+                amount: parseEther("1"),
+                recipient: offerer,
               },
             ],
           },
-          await offerer.getAddress(),
-          true,
+          { account: offerer, exactApproval: true },
         )
         const order = await useCase.executeAllActions()
 
-        const seaportAddress = await seaportContract.getAddress()
-        expect(await testErc721.getApproved(nftId)).to.equal(seaportAddress)
+        const seaportAddress = getAddress(seaportContract.address)
+        expect(await testErc721.read.getApproved([nftId])).to.equal(
+          seaportAddress,
+        )
         expect(
-          await testErc721.isApprovedForAll(
-            await offerer.getAddress(),
-            seaportAddress,
-          ),
+          await testErc721.read.isApprovedForAll([offerer, seaportAddress]),
         ).to.be.false
 
         return order
       }
 
       it("fulfills the listing through fulfillOrder on the basic route", async () => {
-        const { seaport, seaportContract, testErc721, ethers } = fixture
-        const [, fulfiller] = await ethers.getSigners()
+        const { seaport, publicClient, testErc721 } = fixture
+        const [, fulfiller] = fixture.accounts
         const order = await createExactApprovalListing()
 
         const { actions } = await seaport.fulfillOrder({
           order,
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
         })
         expect(actions).to.have.lengthOf(1)
         const tx = await actions[0].transactionMethods.buildTransaction()
-        expect(seaportContract.interface.parseTransaction(tx)?.name).to.equal(
-          "fulfillBasicOrder",
-        )
-        await (await actions[0].transactionMethods.transact()).wait()
+        expect(
+          decodeFunctionData({ abi: seaportAbi, data: tx.data }).functionName,
+        ).to.equal("fulfillBasicOrder")
+        await publicClient.waitForTransactionReceipt({
+          hash: await actions[0].transactionMethods.transact(),
+        })
 
-        expect(await testErc721.ownerOf(nftId)).to.equal(
-          await fulfiller.getAddress(),
-        )
+        expect(await testErc721.read.ownerOf([nftId])).to.equal(fulfiller)
       })
 
       it("fulfills the listing through fulfillOrder on the standard route", async () => {
-        const { seaport, seaportContract, testErc721, ethers } = fixture
-        const [, fulfiller, recipient] = await ethers.getSigners()
+        const { seaport, publicClient, testErc721 } = fixture
+        const [, fulfiller, recipient] = fixture.accounts
         const order = await createExactApprovalListing()
 
         const { actions } = await seaport.fulfillOrder({
           order,
-          accountAddress: await fulfiller.getAddress(),
-          recipientAddress: await recipient.getAddress(),
+          account: fulfiller,
+          recipient: recipient,
         })
         expect(actions).to.have.lengthOf(1)
         const tx = await actions[0].transactionMethods.buildTransaction()
-        expect(seaportContract.interface.parseTransaction(tx)?.name).to.equal(
-          "fulfillAdvancedOrder",
-        )
-        await (await actions[0].transactionMethods.transact()).wait()
+        expect(
+          decodeFunctionData({ abi: seaportAbi, data: tx.data }).functionName,
+        ).to.equal("fulfillAdvancedOrder")
+        await publicClient.waitForTransactionReceipt({
+          hash: await actions[0].transactionMethods.transact(),
+        })
 
-        expect(await testErc721.ownerOf(nftId)).to.equal(
-          await recipient.getAddress(),
-        )
+        expect(await testErc721.read.ownerOf([nftId])).to.equal(recipient)
       })
 
       it("fulfills the listing through fulfillOrders", async () => {
-        const { seaport, testErc721, ethers } = fixture
-        const [, fulfiller] = await ethers.getSigners()
+        const { seaport, testErc721 } = fixture
+        const [, fulfiller] = fixture.accounts
         const order = await createExactApprovalListing()
 
         const { executeAllActions } = await seaport.fulfillOrders({
           fulfillOrderDetails: [{ order }],
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
         })
         await executeAllActions()
 
-        expect(await testErc721.ownerOf(nftId)).to.equal(
-          await fulfiller.getAddress(),
-        )
+        expect(await testErc721.read.ownerOf([nftId])).to.equal(fulfiller)
       })
 
       it("does not ask to approve the token again for a second listing", async () => {
-        const { seaport, testErc721, ethers } = fixture
-        const [offerer] = await ethers.getSigners()
+        const { seaport, testErc721 } = fixture
+        const [offerer] = fixture.accounts
         await createExactApprovalListing()
 
         const useCase = await seaport.createOrder(
@@ -408,19 +398,18 @@ describeWithFixture(
             offer: [
               {
                 itemType: ItemType.ERC721,
-                token: await testErc721.getAddress(),
+                token: testErc721.address,
                 identifier: nftId,
               },
             ],
             consideration: [
               {
-                amount: parseEther("2").toString(),
-                recipient: await offerer.getAddress(),
+                amount: parseEther("2"),
+                recipient: offerer,
               },
             ],
           },
-          await offerer.getAddress(),
-          true,
+          { account: offerer, exactApproval: true },
         )
 
         expect(useCase.actions.map(({ type }) => type)).to.deep.equal([
@@ -429,14 +418,13 @@ describeWithFixture(
       })
 
       it("does not ask the fulfiller to approve a criteria token it already approved", async () => {
-        const { seaport, seaportContract, testErc721, testErc20, ethers } =
-          fixture
-        const [offerer, fulfiller] = await ethers.getSigners()
-        await testErc721.mint(await fulfiller.getAddress(), nftId)
-        await testErc20.mint(await offerer.getAddress(), parseEther("1"))
-        await testErc721
-          .connect(fulfiller)
-          .approve(await seaportContract.getAddress(), nftId)
+        const { seaport, seaportContract, testErc721, testErc20 } = fixture
+        const [offerer, fulfiller] = fixture.accounts
+        await testErc721.write.mint([fulfiller, nftId])
+        await testErc20.write.mint([offerer, parseEther("1")])
+        await testErc721.write.approve([seaportContract.address, nftId], {
+          account: fulfiller,
+        })
 
         // A collection offer: any token of the collection.
         const order = await (
@@ -444,61 +432,58 @@ describeWithFixture(
             {
               offer: [
                 {
-                  amount: parseEther("1").toString(),
-                  token: await testErc20.getAddress(),
+                  amount: parseEther("1"),
+                  token: testErc20.address,
                 },
               ],
               consideration: [
                 {
                   itemType: ItemType.ERC721,
-                  token: await testErc721.getAddress(),
+                  token: testErc721.address,
                   identifiers: [],
-                  recipient: await offerer.getAddress(),
+                  recipient: offerer,
                 },
               ],
             },
-            await offerer.getAddress(),
+            { account: offerer },
           )
         ).executeAllActions()
 
         const { actions, executeAllActions } = await seaport.fulfillOrder({
           order,
           considerationCriteria: [{ identifier: nftId, proof: [] }],
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
           exactApproval: true,
         })
         expect(actions.map(({ type }) => type)).to.deep.equal(["exchange"])
 
         await executeAllActions()
-        expect(await testErc721.ownerOf(nftId)).to.equal(
-          await offerer.getAddress(),
-        )
+        expect(await testErc721.read.ownerOf([nftId])).to.equal(offerer)
       })
 
       it("still asks for an approval when the token is approved for another operator", async () => {
-        const { seaport, testErc721, ethers } = fixture
-        const [offerer, otherOperator] = await ethers.getSigners()
-        await testErc721.mint(await offerer.getAddress(), nftId)
-        await testErc721.approve(await otherOperator.getAddress(), nftId)
+        const { seaport, testErc721 } = fixture
+        const [offerer, otherOperator] = fixture.accounts
+        await testErc721.write.mint([offerer, nftId])
+        await testErc721.write.approve([otherOperator, nftId])
 
         const useCase = await seaport.createOrder(
           {
             offer: [
               {
                 itemType: ItemType.ERC721,
-                token: await testErc721.getAddress(),
+                token: testErc721.address,
                 identifier: nftId,
               },
             ],
             consideration: [
               {
-                amount: parseEther("1").toString(),
-                recipient: await offerer.getAddress(),
+                amount: parseEther("1"),
+                recipient: offerer,
               },
             ],
           },
-          await offerer.getAddress(),
-          true,
+          { account: offerer, exactApproval: true },
         )
 
         expect(useCase.actions.map(({ type }) => type)).to.deep.equal([

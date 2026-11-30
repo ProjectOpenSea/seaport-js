@@ -1,21 +1,29 @@
-import type { Interface } from "ethers"
+import {
+  type Abi,
+  BaseError,
+  ContractFunctionRevertedError,
+  decodeErrorResult,
+  type Hex,
+} from "viem"
+import {
+  conduitControllerAbi,
+  domainRegistryAbi,
+  seaportAbi,
+} from "../../src/abi"
+import * as artifacts from "./artifacts"
+import { getTestChain } from "./chain"
 
 /**
- * `revertedWithCustomError`, replacing the Hardhat chai matcher of the same
- * name: the assertion passes when the promise (a call, or a transaction that
- * is then waited on) rejects with revert data that decodes to `name` on
- * `contract`'s interface.
+ * `revertedWithCustomError(name)`: passes when the promise (a call, or a
+ * transaction hash that is then waited on) rejects with a revert that decodes
+ * to the custom error `name` on Seaport, the conduit controller, the domain
+ * registry or a test contract.
  */
-
-type HasInterface = { interface: Interface }
 
 declare global {
   namespace Chai {
     interface Assertion {
-      revertedWithCustomError(
-        contract: HasInterface,
-        name: string,
-      ): Promise<void>
+      revertedWithCustomError(name: string): Promise<void>
     }
     // bigintPlugin below lets the numeric comparisons take bigints and
     // numeric strings.
@@ -26,12 +34,24 @@ declare global {
   }
 }
 
-/** Finds the first hex revert payload anywhere on an ethers / RPC error. */
-const findRevertData = (error: unknown, seen = new Set<unknown>()): string => {
+const knownErrors = [
+  ...seaportAbi,
+  ...conduitControllerAbi,
+  ...domainRegistryAbi,
+  ...Object.values(artifacts).flatMap(({ abi }) => abi as Abi),
+].filter(item => item.type === "error") as Abi
+
+/** Finds the first hex revert payload anywhere on an error. */
+const findRevertData = (
+  error: unknown,
+  seen = new Set<unknown>(),
+): Hex | "" => {
   if (!error || typeof error !== "object" || seen.has(error)) return ""
   seen.add(error)
   const { data } = error as { data?: unknown }
-  if (typeof data === "string" && /^0x[0-9a-fA-F]{8}/.test(data)) return data
+  if (typeof data === "string" && /^0x[0-9a-fA-F]{8}/.test(data)) {
+    return data as Hex
+  }
   for (const value of Object.values(error)) {
     const found = findRevertData(value, seen)
     if (found) return found
@@ -39,34 +59,60 @@ const findRevertData = (error: unknown, seen = new Set<unknown>()): string => {
   return ""
 }
 
+const decodeErrorName = (error: unknown): string | undefined => {
+  if (error instanceof BaseError) {
+    const reverted = error.walk(e => e instanceof ContractFunctionRevertedError)
+    if (
+      reverted instanceof ContractFunctionRevertedError &&
+      reverted.data?.errorName
+    ) {
+      return reverted.data.errorName
+    }
+  }
+  const data = findRevertData(error)
+  if (!data) return undefined
+  try {
+    return decodeErrorResult({ abi: knownErrors, data }).errorName
+  } catch {
+    return `unknown revert data ${data}`
+  }
+}
+
 export const customErrorPlugin: Chai.ChaiPlugin = (chai, utils) => {
   chai.Assertion.addMethod(
     "revertedWithCustomError",
-    function (this: Chai.AssertionStatic, contract: HasInterface, name) {
+    function (this: Chai.AssertionStatic, name: string) {
       if (utils.flag(this, "negate")) {
         throw new Error("revertedWithCustomError does not support .not")
       }
-      if (!contract.interface.getError(name)) {
-        throw new Error(`the contract's interface has no error named ${name}`)
+      if (
+        !knownErrors.some(item => item.type === "error" && item.name === name)
+      ) {
+        throw new Error(`no known contract defines an error named ${name}`)
       }
       const subject = utils.flag(this, "object") as unknown
 
       return (async () => {
+        let result: unknown
         try {
-          const result = await subject
-          const wait = (result as { wait?: () => Promise<unknown> })?.wait
-          if (typeof wait === "function") await wait.call(result)
+          result = await subject
         } catch (error) {
-          const data = findRevertData(error)
-          const actual = data
-            ? contract.interface.parseError(data)?.name
-            : undefined
+          const actual = decodeErrorName(error)
           if (actual === name) return
           throw new chai.AssertionError(
-            `Expected a revert with custom error ${name}, got ${
-              actual ?? (data ? `unknown revert data ${data}` : String(error))
-            }`,
+            `Expected a revert with custom error ${name}, got ${actual ?? String(error)}`,
           )
+        }
+        if (typeof result === "string" && /^0x[0-9a-fA-F]{64}$/.test(result)) {
+          const { publicClient } = await getTestChain()
+          const receipt = await publicClient.waitForTransactionReceipt({
+            hash: result as Hex,
+          })
+          if (receipt.status === "reverted") {
+            throw new chai.AssertionError(
+              `Expected a revert with custom error ${name}; the transaction was mined and reverted, so its error cannot be decoded`,
+            )
+          }
         }
         throw new chai.AssertionError(
           `Expected a revert with custom error ${name}, but it did not revert`,

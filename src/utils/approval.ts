@@ -1,23 +1,32 @@
-import type { ethers, Signer } from "ethers"
+import { type Address, isAddressEqual } from "viem"
+import { erc20Abi, erc721Abi } from "../abi/erc"
 import { ItemType, MAX_INT } from "../constants"
-import type { ApprovalAction, InputCriteria, Item } from "../types"
+import type {
+  AccountOption,
+  ApprovalAction,
+  InputCriteria,
+  Item,
+  SeaportConfig,
+} from "../types"
 import type { InsufficientApprovals } from "./balanceAndApprovalCheck"
-import { connectERC20, connectERC721 } from "./contracts"
 import { isErc721Item, isErc1155Item } from "./item"
-import { getTransactionMethods } from "./usecase"
+import { type Clients, getTransactionMethods } from "./usecase"
 
 export const approvedItemAmount = async (
-  owner: string,
+  owner: Address,
   item: Item,
-  operator: string,
-  provider: ethers.Provider,
+  operator: Address,
+  publicClient: SeaportConfig["publicClient"],
   criteria?: InputCriteria,
 ) => {
   if (isErc721Item(item.itemType) || isErc1155Item(item.itemType)) {
-    // isApprovedForAll check is the same for both ERC721 and ERC1155, defaulting to ERC721
-    const contract = connectERC721(item.token, provider)
-
-    const isApprovedForAll = await contract.isApprovedForAll(owner, operator)
+    // isApprovedForAll is the same for both ERC721 and ERC1155
+    const isApprovedForAll = await publicClient.readContract({
+      address: item.token,
+      abi: erc721Abi,
+      functionName: "isApprovedForAll",
+      args: [owner, operator],
+    })
     // Setting to the max int to consolidate types and simplify
     if (isApprovedForAll) {
       return MAX_INT
@@ -33,12 +42,22 @@ export const approvedItemAmount = async (
       return 0n
     }
 
-    const approved = await contract.getApproved(identifier)
-    return approved.toLowerCase() === operator.toLowerCase() ? 1n : 0n
-  } else if (item.itemType === ItemType.ERC20) {
-    const contract = connectERC20(item.token, provider)
+    const approved = await publicClient.readContract({
+      address: item.token,
+      abi: erc721Abi,
+      functionName: "getApproved",
+      args: [identifier],
+    })
+    return isAddressEqual(approved, operator) ? 1n : 0n
+  }
 
-    return contract.allowance(owner, operator)
+  if (item.itemType === ItemType.ERC20) {
+    return publicClient.readContract({
+      address: item.token,
+      abi: erc20Abi,
+      functionName: "allowance",
+      args: [owner, operator],
+    })
   }
 
   // We don't need to check approvals for native tokens
@@ -47,10 +66,10 @@ export const approvedItemAmount = async (
 
 export const getApprovalDedupKey = (
   approval: {
-    token: string
-    operator: string
+    token: Address
+    operator: Address
     itemType: ItemType
-    identifierOrCriteria: string
+    identifierOrCriteria: bigint
   },
   exactApproval: boolean,
 ): string => {
@@ -74,7 +93,8 @@ export const getApprovalDedupKey = (
 export function getApprovalActions(
   insufficientApprovals: InsufficientApprovals,
   exactApproval: boolean,
-  signer: Signer,
+  clients: Clients,
+  account?: AccountOption,
 ): ApprovalAction[] {
   const seenApprovalKeys = new Set<string>()
 
@@ -98,46 +118,48 @@ export function getApprovalActions(
         itemType,
         identifierOrCriteria,
         requiredApprovedAmount,
-      }) => {
+      }): ApprovalAction => {
         const isErc1155 = isErc1155Item(itemType)
-        if (isErc721Item(itemType) || isErc1155) {
-          // setApprovalForAll check is the same for both ERC721 and ERC1155, defaulting to ERC721
-          const contract = connectERC721(token, signer)
-          const transactionMethods =
-            exactApproval && !isErc1155
-              ? getTransactionMethods(signer, contract, "approve", [
+        const transactionMethods =
+          isErc721Item(itemType) || isErc1155
+            ? exactApproval && !isErc1155
+              ? getTransactionMethods({
+                  clients,
+                  account,
+                  address: token,
+                  abi: erc721Abi,
+                  functionName: "approve",
+                  args: [operator, identifierOrCriteria],
+                })
+              : // setApprovalForAll is the same for both ERC721 and ERC1155
+                getTransactionMethods({
+                  clients,
+                  account,
+                  address: token,
+                  abi: erc721Abi,
+                  functionName: "setApprovalForAll",
+                  args: [operator, true],
+                })
+            : getTransactionMethods({
+                clients,
+                account,
+                address: token,
+                abi: erc20Abi,
+                functionName: "approve",
+                args: [
                   operator,
-                  identifierOrCriteria,
-                ])
-              : getTransactionMethods(signer, contract, "setApprovalForAll", [
-                  operator,
-                  true,
-                ])
+                  exactApproval ? requiredApprovedAmount : MAX_INT,
+                ],
+              })
 
-          return {
-            type: "approval",
-            token,
-            identifierOrCriteria,
-            itemType,
-            operator,
-            transactionMethods,
-          }
-        } else {
-          const contract = connectERC20(token, signer)
-
-          return {
-            type: "approval",
-            token,
-            identifierOrCriteria,
-            itemType,
-            transactionMethods: getTransactionMethods(
-              signer,
-              contract,
-              "approve",
-              [operator, exactApproval ? requiredApprovedAmount : MAX_INT],
-            ),
-            operator,
-          }
+        return {
+          type: "approval",
+          token,
+          identifierOrCriteria,
+          itemType,
+          operator,
+          transactionMethods:
+            transactionMethods as ApprovalAction["transactionMethods"],
         }
       },
     )

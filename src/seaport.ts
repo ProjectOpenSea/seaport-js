@@ -1,13 +1,25 @@
 import {
-  type BigNumberish,
-  ethers,
-  type JsonRpcProvider,
-  type JsonRpcSigner,
-  type Overrides,
-  type Provider,
-  type Signer,
-  TypedDataEncoder,
-} from "ethers"
+  type Address,
+  BaseError,
+  ContractFunctionRevertedError,
+  getTypesForEIP712Domain,
+  type Hex,
+  HttpRequestError,
+  hashTypedData,
+  isAddressEqual,
+  LimitExceededRpcError,
+  parseSignature,
+  recoverAddress,
+  serializeCompactSignature,
+  serializeTypedData,
+  signatureToCompactSignature,
+  size,
+  TimeoutError,
+  WebSocketRequestError,
+  zeroAddress,
+  zeroHash,
+} from "viem"
+import { domainRegistryAbi, seaportAbi } from "./abi"
 import {
   CROSS_CHAIN_SEAPORT_V1_6_ADDRESS,
   DOMAIN_REGISTRY_ADDRESS,
@@ -16,21 +28,23 @@ import {
   KNOWN_CONDUIT_KEYS_TO_CONDUIT,
   MAX_INT,
   NO_CONDUIT,
-  OPENSEA_CONDUIT_KEY,
   OrderType,
   SEAPORT_CONTRACT_NAME,
   SEAPORT_CONTRACT_VERSION_V1_6,
 } from "./constants"
-import type { DomainRegistry } from "./typechain-types"
+import { SeaportError } from "./errors"
 import type {
+  AccountOption,
   AdvancedOrder,
   ApprovalAction,
   CreateBulkOrdersAction,
   CreateOrderAction,
   CreateOrderInput,
+  CreateOrderOptions,
   CriteriaResolver,
   ExchangeAction,
-  InputCriteria,
+  FulfillOptions,
+  FulfillOrderDetails,
   MatchOrdersFulfillment,
   OfferItem,
   Order,
@@ -39,8 +53,9 @@ import type {
   OrderUseCase,
   OrderWithCounter,
   SeaportConfig,
-  SeaportContract,
-  TipInputItem,
+  TransactionMethods,
+  TransactionOptions,
+  TransactionOverrides,
 } from "./types"
 import { getApprovalActions, getApprovalDedupKey } from "./utils/approval"
 import {
@@ -50,7 +65,6 @@ import {
   type InsufficientApprovals,
   validateOfferBalancesAndApprovals,
 } from "./utils/balanceAndApprovalCheck"
-import { connectDomainRegistry, connectSeaport } from "./utils/contracts"
 import { getBulkOrderTree } from "./utils/eip712/bulk-orders"
 import {
   assertUnitsToFillIsPositive,
@@ -60,10 +74,12 @@ import {
   fulfillStandardOrder,
   hasExtraData,
   offerItemsLandWithFulfiller,
+  type SeaportFunctionResult,
   scaleOrderStatusToMaxUnits,
   shouldUseBasicFulfill,
   validateAndSanitizeFromOrderStatus,
 } from "./utils/fulfill"
+import { getOrderHash, toTypedOrderComponents } from "./utils/hash"
 import {
   getSummedTokenAndIdentifierAmounts,
   isCurrencyItem,
@@ -78,85 +94,123 @@ import {
   totalItemsAmount,
 } from "./utils/order"
 import {
-  type ContractMethodReturnType,
+  type Clients,
   executeAllActions,
   executeApprovals,
   getTransactionMethods,
-  type TransactionMethods,
 } from "./utils/usecase"
 
+/** The Seaport errors that mean an order's signature no longer holds. */
+const SIGNATURE_REJECTIONS = new Set([
+  "InvalidSigner",
+  "InvalidSignature",
+  "BadContractSignature",
+  "BadSignatureV",
+])
+
+/** How many domains getDomains reads at once when it falls back to one index at a time. */
+const DOMAIN_READ_BATCH = 50
+
+/**
+ * Whether a call failed in transport (HTTP, timeout, rate limit) rather than in
+ * execution. An execution failure includes a revert and running out of gas,
+ * which is how a registry read too large for memory fails.
+ */
+const isTransportFailure = (error: unknown) =>
+  error instanceof BaseError &&
+  Boolean(
+    error.walk(
+      e =>
+        e instanceof HttpRequestError ||
+        e instanceof TimeoutError ||
+        e instanceof LimitExceededRpcError ||
+        e instanceof WebSocketRequestError,
+    ),
+  )
+
+/** Seaport verifies bulk order trees up to height 24. */
+const MAX_BULK_ORDERS = 2 ** 24
+
+/**
+ * A bulk signature covers a tree of up to 2^24 orders. An empty batch would
+ * ask the wallet to sign a tree of zero-filled placeholder orders.
+ */
+const assertBulkOrderCount = (count: number) => {
+  if (count === 0) {
+    throw new SeaportError(
+      "INVALID_BULK_ORDER",
+      "A bulk order needs at least one order.",
+    )
+  }
+  if (count > MAX_BULK_ORDERS) {
+    throw new SeaportError(
+      "INVALID_BULK_ORDER",
+      `A bulk order holds at most ${MAX_BULK_ORDERS} orders, the size of Seaport's largest bulk order tree (height 24).`,
+    )
+  }
+}
+
+const accountAddress = (account: AccountOption): Address =>
+  typeof account === "string" ? account : account.address
+
 export class Seaport {
-  // Provides the raw interface to the contract for flexibility
-  public contract: SeaportContract
+  readonly publicClient: SeaportConfig["publicClient"]
 
-  public domainRegistry: DomainRegistry
+  readonly walletClient: SeaportConfig["walletClient"]
 
-  private provider: Provider
+  /** The Seaport contract this instance talks to. */
+  readonly seaportAddress: Address
 
-  private signer?: Signer
+  /** The domain registry this instance talks to. */
+  readonly domainRegistryAddress: Address
 
-  private config: Required<Omit<SeaportConfig, "overrides">> & {
+  private readonly config: {
+    ascendingAmountFulfillmentBuffer: number
+    balanceAndApprovalChecksOnOrderCreation: boolean
+    conduitKeyToConduit: Record<string, Address>
     seaportVersion: string
   }
 
-  private defaultConduitKey: string
-
-  readonly OPENSEA_CONDUIT_KEY = OPENSEA_CONDUIT_KEY
+  private readonly defaultConduitKey: Hex
 
   /**
-   * @param providerOrSigner - The provider or signer to use for web3-related calls
-   * @param config - Optional settings. See the Configuration section of the README.
-   * @param config.ascendingAmountFulfillmentBuffer - Seconds added to the current block time when
-   *                                                  computing the amount of an ascending-amount item to fill. Defaults to 300.
-   * @param config.balanceAndApprovalChecksOnOrderCreation - Whether order creation checks the offerer's balances and
-   *                                                        approvals and returns approval actions. Defaults to true.
+   * @param config.publicClient - Reads chain state, simulates and estimates gas.
+   * @param config.walletClient - Signs orders and sends transactions. Optional for read-only use.
+   * @param config.ascendingAmountFulfillmentBuffer - Seconds added to the latest block time when computing
+   *   the amount of an ascending-amount item to fill. Defaults to 300.
+   * @param config.balanceAndApprovalChecksOnOrderCreation - Whether order creation checks the offerer's
+   *   balances and approvals and returns approval actions. Defaults to true.
    * @param config.conduitKeyToConduit - Extra conduit key to conduit address mappings, added to the known ones.
-   * @param config.overrides.seaportVersion - The Seaport version used in the EIP-712 domain. Defaults to "1.6".
-   * @param config.overrides.contractAddress - The Seaport contract address. Defaults to the cross-chain Seaport 1.6 address.
-   * @param config.overrides.domainRegistryAddress - The domain registry address. Defaults to the cross-chain address.
-   * @param config.overrides.defaultConduitKey - The conduit key used when none is passed to createOrder, createBulkOrders,
-   *                                            fulfillOrder or fulfillOrders. Defaults to the zero hash (no conduit).
+   * @param config.seaportVersion - The Seaport version in the EIP-712 domain. Defaults to "1.6".
+   * @param config.seaportAddress - The Seaport contract. Defaults to the cross-chain Seaport 1.6 address.
+   * @param config.domainRegistryAddress - The domain registry. Defaults to the cross-chain address.
+   * @param config.defaultConduitKey - The conduit key used when none is passed to createOrder,
+   *   createBulkOrders, fulfillOrder or fulfillOrders. Defaults to the zero hash (no conduit).
    */
-  public constructor(
-    providerOrSigner: JsonRpcProvider | Signer,
-    {
-      overrides,
-      // Five minute buffer
-      ascendingAmountFulfillmentBuffer = 300,
-      balanceAndApprovalChecksOnOrderCreation = true,
-      conduitKeyToConduit,
-    }: SeaportConfig = {},
-  ) {
-    const provider =
-      "provider" in providerOrSigner
-        ? providerOrSigner.provider
-        : providerOrSigner
-    this.signer =
-      "getAddress" in providerOrSigner
-        ? (providerOrSigner as Signer)
-        : undefined
-
-    if (!provider) {
-      throw new Error(
-        "Either a provider or custom signer with provider must be provided",
+  public constructor({
+    publicClient,
+    walletClient,
+    // Five minute buffer
+    ascendingAmountFulfillmentBuffer = 300,
+    balanceAndApprovalChecksOnOrderCreation = true,
+    conduitKeyToConduit,
+    seaportVersion = SEAPORT_CONTRACT_VERSION_V1_6,
+    seaportAddress = CROSS_CHAIN_SEAPORT_V1_6_ADDRESS,
+    domainRegistryAddress = DOMAIN_REGISTRY_ADDRESS,
+    defaultConduitKey = NO_CONDUIT,
+  }: SeaportConfig) {
+    if (!publicClient) {
+      throw new SeaportError(
+        "MISSING_PUBLIC_CLIENT",
+        "Seaport needs a publicClient to read from the chain.",
       )
     }
 
-    this.provider = provider
-
-    const seaportVersion =
-      overrides?.seaportVersion ?? SEAPORT_CONTRACT_VERSION_V1_6
-
-    const seaportContractAddress =
-      overrides?.contractAddress ?? CROSS_CHAIN_SEAPORT_V1_6_ADDRESS
-    this.contract = connectSeaport(seaportContractAddress, this.provider)
-
-    const domainRegistryContractAddress =
-      overrides?.domainRegistryAddress ?? DOMAIN_REGISTRY_ADDRESS
-    this.domainRegistry = connectDomainRegistry(
-      domainRegistryContractAddress,
-      this.provider,
-    )
+    this.publicClient = publicClient
+    this.walletClient = walletClient
+    this.seaportAddress = seaportAddress
+    this.domainRegistryAddress = domainRegistryAddress
+    this.defaultConduitKey = defaultConduitKey
 
     this.config = {
       ascendingAmountFulfillmentBuffer,
@@ -164,16 +218,62 @@ export class Seaport {
       // Keyed lower case so a conduit key still resolves when it arrives in a
       // different hex case; see _getConduit.
       conduitKeyToConduit: Object.fromEntries(
-        Object.entries({
+        Object.entries<Address>({
           ...KNOWN_CONDUIT_KEYS_TO_CONDUIT,
-          [NO_CONDUIT]: seaportContractAddress,
+          [NO_CONDUIT]: seaportAddress,
           ...conduitKeyToConduit,
         }).map(([key, conduit]) => [key.toLowerCase(), conduit]),
       ),
       seaportVersion,
     }
+  }
 
-    this.defaultConduitKey = overrides?.defaultConduitKey ?? NO_CONDUIT
+  private get clients(): Clients {
+    return { publicClient: this.publicClient, walletClient: this.walletClient }
+  }
+
+  /**
+   * The account a call acts as: the one passed in, else the wallet client's.
+   * Throws when there is neither, since every caller needs an address.
+   */
+  private _getAccount(account?: AccountOption): AccountOption {
+    const resolved = this._resolveAccount(account)
+    if (!resolved) {
+      throw new SeaportError(
+        "MISSING_ACCOUNT",
+        "No account to act as. Pass `account`, or create the walletClient with an account.",
+      )
+    }
+    return resolved
+  }
+
+  /**
+   * The account passed in, else the wallet client's. An address that is the
+   * wallet client's own account resolves to that account object, so a local
+   * (private key) account keeps signing locally. viem would otherwise treat the
+   * bare address as a JSON-RPC account and ask the node to sign, which a hosted
+   * node refuses; 5.x always signed with the configured signer.
+   */
+  private _resolveAccount(account?: AccountOption): AccountOption | undefined {
+    const own = this.walletClient?.account
+    if (
+      typeof account === "string" &&
+      own &&
+      isAddressEqual(account, own.address)
+    ) {
+      return own
+    }
+    return account ?? own
+  }
+
+  private _requireWalletClient() {
+    if (!this.walletClient) {
+      throw new SeaportError(
+        "MISSING_WALLET_CLIENT",
+        "Signing needs a walletClient. Pass one to the Seaport constructor.",
+      )
+    }
+    return this.walletClient
   }
 
   /**
@@ -183,8 +283,8 @@ export class Seaport {
    * or a signature request that will then be supplied into the final Order struct, ready to be fulfilled.
    *
    * @param input
-   * @param input.conduitKey The conduitKey key to derive where to source your approvals from. Defaults to 0 which refers to the Seaport contract.
-   *                         Another special value is address(1) will refer to the legacy proxy. All other must derive to the specified address.
+   * @param input.conduitKey The conduit key to derive where to source your approvals from. Defaults to the
+   *                         `defaultConduitKey` setting, which is zero (Seaport itself) unless configured.
    * @param input.zone The zone of the order. Defaults to the zero address.
    * @param input.startTime The start time of the order. Defaults to the current unix time.
    * @param input.endTime The end time of the order. Defaults to "never end".
@@ -198,21 +298,20 @@ export class Seaport {
    *                   existing consideration items and then tacked on as new consideration items
    * @param input.domain An optional domain to be hashed and included in the first four bytes of the random salt.
    * @param input.salt Arbitrary salt. If not passed in, a random salt will be generated with the first four bytes being the domain hash or empty.
-   * @param input.offerer The order's creator address. Defaults to the first address on the provider.
-   * @param accountAddress Optional address for which to create the order with
-   * @param exactApproval optional boolean to indicate whether the approval should be exact or not
+   * @param options.account The account that signs, and sends any approvals. Defaults to the wallet client's account.
+   * @param options.offerer The order's offerer. Defaults to the signing account; set it for a contract wallet whose owner signs.
+   * @param options.exactApproval Approve only what the order needs instead of an unlimited approval.
    * @returns a use case containing the list of actions needed to be performed in order to create the order
    */
   public async createOrder(
     input: CreateOrderInput,
-    accountAddress?: string,
-    exactApproval?: boolean,
+    { account, offerer, exactApproval = false }: CreateOrderOptions = {},
   ): Promise<OrderUseCase<CreateOrderAction>> {
-    const signer = await this._getSigner(accountAddress)
-    const offerer = accountAddress ?? (await signer.getAddress())
+    const signer = this._getAccount(account)
+    const offererAddress = offerer ?? accountAddress(signer)
 
     const { orderComponents: builtComponents, approvalActions } =
-      await this._formatOrder(signer, offerer, Boolean(exactApproval), input)
+      await this._formatOrder(signer, offererAddress, exactApproval, input)
 
     // Frozen because this same object is both exposed on the action and signed
     // below; see freezeOrderComponents.
@@ -225,7 +324,9 @@ export class Seaport {
         return this._getMessageToSign(orderComponents)
       },
       createOrder: async () => {
-        const signature = await this.signOrder(orderComponents, offerer)
+        const signature = await this.signOrder(orderComponents, {
+          account: signer,
+        })
 
         return {
           parameters: orderComponents,
@@ -238,9 +339,14 @@ export class Seaport {
 
     return {
       actions,
-      executeAllActions: () =>
-        executeAllActions(actions) as Promise<OrderWithCounter>,
-      executeApprovals: () => executeApprovals(actions),
+      executeAllActions: options =>
+        executeAllActions(
+          actions,
+          this.publicClient,
+          options,
+        ) as Promise<OrderWithCounter>,
+      executeApprovals: options =>
+        executeApprovals(actions, this.publicClient, options),
     }
   }
 
@@ -251,21 +357,25 @@ export class Seaport {
    * or a signature request that will then be supplied into the final orders, ready to be fulfilled.
    *
    * @param createOrderInput See {@link createOrder} for more details about the input parameters.
-   * @param accountAddress Optional address to create the orders for. It is the offerer of every order and
-   *                       defaults to the signer's address, as in {@link createOrder}.
-   * @param exactApproval optional boolean to indicate whether the approval should be exact or not
+   * @param options See {@link createOrder}. `offerer` is the offerer of every order.
    * @returns a use case containing the list of actions needed to be performed in order to create the orders
    */
   public async createBulkOrders(
     createOrderInput: CreateOrderInput[],
-    accountAddress?: string,
-    exactApproval?: boolean,
+    { account, offerer, exactApproval = false }: CreateOrderOptions = {},
   ): Promise<OrderUseCase<CreateBulkOrdersAction>> {
-    const signer = await this._getSigner(accountAddress)
-    // Same as createOrder: the account passed in is the offerer, which differs
-    // from the signer when a contract wallet's owner signs on its behalf.
-    const offerer = accountAddress ?? (await signer.getAddress())
-    const offererCounter = await this.getCounter(offerer)
+    assertBulkOrderCount(createOrderInput.length)
+
+    const signer = this._getAccount(account)
+    // Same as createOrder: the offerer differs from the signer when a contract
+    // wallet's owner signs on its behalf.
+    const offererAddress = offerer ?? accountAddress(signer)
+    // Only read the counter when an input leaves it out.
+    const offererCounter = createOrderInput.every(
+      ({ counter }) => counter !== undefined,
+    )
+      ? undefined
+      : await this.getCounter(offererAddress)
 
     const allOrderComponents: OrderComponents[] = []
 
@@ -276,22 +386,31 @@ export class Seaport {
     const offersByOperator = new Map<
       string,
       {
-        operator: string
+        operator: Address
         offer: OfferItem[]
         balancesAndApprovals: BalancesAndApprovals
       }
     >()
 
-    for (const input of createOrderInput) {
-      const orderInput = { ...input, counter: input.counter ?? offererCounter }
-      const { orderComponents, operator, balancesAndApprovals } =
-        await this._formatOrder(
+    // Built concurrently; the batch's approval actions are computed below from
+    // the summed offers, so the per-order ones are not built at all.
+    const formattedOrders = await Promise.all(
+      createOrderInput.map(input =>
+        this._formatOrder(
           signer,
-          offerer,
-          Boolean(exactApproval),
-          orderInput,
-        )
+          offererAddress,
+          exactApproval,
+          { ...input, counter: input.counter ?? offererCounter },
+          { buildApprovalActions: false },
+        ),
+      ),
+    )
 
+    for (const {
+      orderComponents,
+      operator,
+      balancesAndApprovals,
+    } of formattedOrders) {
       // Frozen because these same objects are both exposed on the action and
       // signed below; see freezeOrderComponents.
       allOrderComponents.push(freezeOrderComponents(orderComponents))
@@ -325,9 +444,9 @@ export class Seaport {
         )
       : []
 
-    await this._assertSignerCanApprove(
+    this._assertSignerCanApprove(
       signer,
-      offerer,
+      offererAddress,
       batchInsufficientApprovals,
     )
 
@@ -336,14 +455,15 @@ export class Seaport {
     const seenApprovalKeys = new Set<string>()
     const allApprovalActions = getApprovalActions(
       batchInsufficientApprovals.filter(approval => {
-        const key = getApprovalDedupKey(approval, Boolean(exactApproval))
+        const key = getApprovalDedupKey(approval, exactApproval)
         if (seenApprovalKeys.has(key)) {
           return false
         }
         seenApprovalKeys.add(key)
         return true
       }),
-      Boolean(exactApproval),
+      exactApproval,
+      this.clients,
       signer,
     )
 
@@ -358,8 +478,7 @@ export class Seaport {
         return this._getBulkMessageToSign(allOrderComponents)
       },
       createBulkOrders: async () => {
-        const orders = await this.signBulkOrder(allOrderComponents, offerer)
-        return orders
+        return this.signBulkOrder(allOrderComponents, { account: signer })
       },
     } as const
 
@@ -367,9 +486,12 @@ export class Seaport {
 
     return {
       actions,
-      executeAllActions: () =>
-        executeAllActions(actions) as Promise<OrderWithCounter[]>,
-      executeApprovals: () => executeApprovals(actions),
+      executeAllActions: options =>
+        executeAllActions(actions, this.publicClient, options) as Promise<
+          OrderWithCounter[]
+        >,
+      executeApprovals: options =>
+        executeApprovals(actions, this.publicClient, options),
     }
   }
 
@@ -377,15 +499,15 @@ export class Seaport {
    * Formats an order for creation.
    */
   private async _formatOrder(
-    signer: Signer | JsonRpcSigner,
-    offerer: string,
+    signer: AccountOption,
+    offerer: Address,
     exactApproval: boolean,
     {
       conduitKey = this.defaultConduitKey,
-      zone = ethers.ZeroAddress,
-      zoneHash = ethers.ZeroHash,
-      startTime = Math.floor(Date.now() / 1000).toString(),
-      endTime = MAX_INT.toString(),
+      zone = zeroAddress,
+      zoneHash = zeroHash,
+      startTime = BigInt(Math.floor(Date.now() / 1000)),
+      endTime = MAX_INT,
       offer,
       consideration,
       counter,
@@ -395,6 +517,7 @@ export class Seaport {
       domain,
       salt,
     }: CreateOrderInput,
+    { buildApprovalActions = true }: { buildApprovalActions?: boolean } = {},
   ) {
     const offerItems = offer.map(mapInputItemToOfferItem)
     const considerationItems = [
@@ -411,7 +534,8 @@ export class Seaport {
         consideration: considerationItems,
       })
     ) {
-      throw new Error(
+      throw new SeaportError(
+        "MIXED_CURRENCIES",
         "All currency tokens in the order must be the same token when applying fees",
       )
     }
@@ -446,15 +570,10 @@ export class Seaport {
             // range and is kept.
             .filter(
               ({ startAmount, endAmount }) =>
-                BigInt(startAmount) > 0n || BigInt(endAmount) > 0n,
+                startAmount > 0n || endAmount > 0n,
             ) ?? [])
         : []),
     ]
-
-    const saltFollowingConditional =
-      salt !== undefined
-        ? `0x${ethers.toBeHex(salt).slice(2).padStart(64, "0")}`
-        : generateRandomSalt(domain)
 
     const orderComponents: OrderComponents = {
       offerer,
@@ -465,10 +584,12 @@ export class Seaport {
       orderType,
       offer: offerItems,
       consideration: considerationItemsWithFees,
-      totalOriginalConsiderationItems: considerationItemsWithFees.length,
-      salt: saltFollowingConditional,
+      totalOriginalConsiderationItems: BigInt(
+        considerationItemsWithFees.length,
+      ),
+      salt: salt ?? generateRandomSalt(domain),
       conduitKey,
-      counter: (counter ?? (await this.getCounter(offerer))).toString(),
+      counter: counter ?? (await this.getCounter(offerer)),
     }
 
     let balancesAndApprovals: BalancesAndApprovals = []
@@ -476,7 +597,7 @@ export class Seaport {
     // Only the balance and approval checks need the conduit's address. Seaport
     // resolves the conduit from its key onchain, so with the checks off an
     // order can use a conduit this instance has no mapping for.
-    let operator: string | undefined
+    let operator: Address | undefined
 
     if (this.config.balanceAndApprovalChecksOnOrderCreation) {
       operator = this._getConduit(conduitKey)
@@ -484,7 +605,7 @@ export class Seaport {
         owner: offerer,
         items: offerItems,
         criterias: [],
-        provider: this.provider,
+        publicClient: this.publicClient,
         operator,
       })
 
@@ -502,19 +623,24 @@ export class Seaport {
           ({ itemType }) => itemType === ItemType.ERC721_WITH_CRITERIA,
         )
       ) {
-        throw new Error(
+        throw new SeaportError(
+          "EXACT_APPROVAL_UNAVAILABLE",
           "Exact approval is not available for a criteria-based ERC721 order because it does not identify a single token. Approve the collection first or create the order without exactApproval.",
         )
       }
 
-      await this._assertSignerCanApprove(signer, offerer, insufficientApprovals)
+      this._assertSignerCanApprove(signer, offerer, insufficientApprovals)
 
-      const approvals = getApprovalActions(
-        insufficientApprovals,
-        exactApproval,
-        signer,
-      )
-      approvalActions.push(...approvals)
+      if (buildApprovalActions) {
+        approvalActions.push(
+          ...getApprovalActions(
+            insufficientApprovals,
+            exactApproval,
+            this.clients,
+            signer,
+          ),
+        )
+      }
     }
 
     return { orderComponents, approvalActions, operator, balancesAndApprovals }
@@ -526,22 +652,23 @@ export class Seaport {
    * contract wallet whose owner signs for it, an approval action would grant an
    * allowance on the signer's tokens and leave the offerer's order unfillable.
    */
-  private async _assertSignerCanApprove(
-    signer: Signer | JsonRpcSigner,
-    offerer: string,
+  private _assertSignerCanApprove(
+    signer: AccountOption,
+    offerer: Address,
     insufficientApprovals: InsufficientApprovals,
   ) {
     if (insufficientApprovals.length === 0) {
       return
     }
 
-    const signerAddress = await signer.getAddress()
-    if (signerAddress.toLowerCase() === offerer.toLowerCase()) {
+    const signerAddress = accountAddress(signer)
+    if (isAddressEqual(signerAddress, offerer)) {
       return
     }
 
     const { token, operator } = insufficientApprovals[0]
-    throw new Error(
+    throw new SeaportError(
+      "SIGNER_CANNOT_APPROVE",
       `The offerer ${offerer} has not approved ${operator} to transfer ${token}. Approvals are sent by the signer ${signerAddress}, which cannot approve for the offerer, so approve from the offerer and then create the order.`,
     )
   }
@@ -556,32 +683,17 @@ export class Seaport {
    * nor the key. A key that is not configured at all, such as one on an order
    * from another marketplace, fails here for the same reason.
    */
-  private _getConduit(conduitKey: string): string {
+  private _getConduit(conduitKey: Hex): Address {
     const conduit = this.config.conduitKeyToConduit[conduitKey.toLowerCase()]
 
     if (!conduit) {
-      throw new Error(
+      throw new SeaportError(
+        "UNKNOWN_CONDUIT",
         `Unknown conduit key ${conduitKey}. Add it with its conduit address to the conduitKeyToConduit setting.`,
       )
     }
 
     return conduit
-  }
-
-  private async _getSigner(
-    accountAddress?: string,
-  ): Promise<Signer | JsonRpcSigner> {
-    if (this.signer) {
-      return this.signer
-    }
-
-    if (!("send" in this.provider)) {
-      throw new Error(
-        "Either signer or JsonRpcProvider with signer must be provided",
-      )
-    }
-
-    return (this.provider as JsonRpcProvider).getSigner(accountAddress)
   }
 
   /**
@@ -610,99 +722,120 @@ export class Seaport {
    * @returns domain data
    */
   private async _getDomainData() {
-    const { chainId } = await this.provider.getNetwork()
+    // Asked of the node each time, as 5.x did: a client's configured chain can
+    // differ from the node it talks to, and a browser wallet can switch chains,
+    // and either would sign over a domain Seaport rejects.
+    const chainId = await this.publicClient.getChainId()
 
     return {
       name: SEAPORT_CONTRACT_NAME,
       version: this.config.seaportVersion,
       chainId,
-      verifyingContract: await this.contract.getAddress(),
+      verifyingContract: this.seaportAddress,
+    }
+  }
+
+  private _getOrderTypedData = async (orderComponents: OrderComponents) =>
+    ({
+      domain: await this._getDomainData(),
+      types: EIP_712_ORDER_TYPE,
+      primaryType: "OrderComponents",
+      message: toTypedOrderComponents(orderComponents),
+    }) as const
+
+  private _getBulkOrderTypedData = async (
+    orderComponents: readonly OrderComponents[],
+  ) => {
+    const tree = getBulkOrderTree(orderComponents.map(toTypedOrderComponents))
+    return {
+      tree,
+      typedData: {
+        domain: await this._getDomainData(),
+        types: tree.types,
+        primaryType: "BulkOrder",
+        message: { tree: tree.getDataToSign() },
+      } as const,
     }
   }
 
   /**
    * Returns a raw message to be signed using EIP-712
-   * @param orderParameters order parameter struct
    * @returns JSON string of the message to be signed
    */
   private async _getMessageToSign(orderComponents: OrderComponents) {
-    const domainData = await this._getDomainData()
-
-    return JSON.stringify(
-      TypedDataEncoder.getPayload(
-        domainData,
-        EIP_712_ORDER_TYPE,
-        orderComponents,
-      ),
-    )
+    const typedData = await this._getOrderTypedData(orderComponents)
+    // serializeTypedData writes the domain only when EIP712Domain is in types,
+    // which eth_signTypedData_v4 expects as well.
+    return serializeTypedData({
+      ...typedData,
+      types: {
+        EIP712Domain: getTypesForEIP712Domain({ domain: typedData.domain }),
+        ...typedData.types,
+      },
+      // viem cannot type the message against a types map that includes
+      // EIP712Domain; the payload is the one signOrder signs.
+    } as Parameters<typeof serializeTypedData>[0])
   }
 
   /**
    * Returns a raw bulk order message to be signed using EIP-712
-   * @param orderParameters order parameter struct
-   * @param counter counter of the order
    * @returns JSON string of the message to be signed
    */
   private async _getBulkMessageToSign(orderComponents: OrderComponents[]) {
-    const domainData = await this._getDomainData()
-
-    const tree = getBulkOrderTree(orderComponents)
-    const bulkOrderType = tree.types
-    const chunks = tree.getDataToSign()
-
-    return JSON.stringify(
-      TypedDataEncoder.getPayload(domainData, bulkOrderType, { tree: chunks }),
-    )
+    const { typedData } = await this._getBulkOrderTypedData(orderComponents)
+    return serializeTypedData({
+      ...typedData,
+      types: {
+        EIP712Domain: getTypesForEIP712Domain({ domain: typedData.domain }),
+        ...typedData.types,
+      },
+    } as any)
   }
 
   /**
-   * Submits a request to your provider to sign the order. Signed orders are used for off-chain order books.
+   * Asks the wallet to sign the order. Signed orders are used for offchain order books.
    * @param orderComponents standard order parameter struct
-   * @param accountAddress optional account address from which to sign the order with.
+   * @param options.account the account that signs. Defaults to the wallet client's account.
    * @returns the order signature
    */
   public async signOrder(
     orderComponents: OrderComponents,
-    accountAddress?: string,
-  ): Promise<string> {
-    const signer = await this._getSigner(accountAddress)
+    { account }: { account?: AccountOption } = {},
+  ): Promise<Hex> {
+    const walletClient = this._requireWalletClient()
+    const typedData = await this._getOrderTypedData(orderComponents)
 
-    const domainData = await this._getDomainData()
+    const signature = await walletClient.signTypedData({
+      account: this._getAccount(account),
+      ...typedData,
+    })
 
-    const signature = await signer.signTypedData(
-      domainData,
-      EIP_712_ORDER_TYPE,
-      orderComponents,
-    )
-
-    return this._compactOffererSignature(
-      signature,
-      TypedDataEncoder.hash(domainData, EIP_712_ORDER_TYPE, orderComponents),
-      [orderComponents.offerer],
-    )
+    return this._compactOffererSignature(signature, hashTypedData(typedData), [
+      orderComponents.offerer,
+    ])
   }
 
   /**
-   * Submits a request to your provider to sign the bulk order. Signed orders are used for off-chain order books.
+   * Asks the wallet to sign several orders with one signature. Signed orders are used for offchain order books.
    * @param orderComponents standard order components struct
-   * @param accountAddress optional account address from which to sign the order with.
+   * @param options.account the account that signs. Defaults to the wallet client's account.
    * @returns the orders with their signatures
    */
   public async signBulkOrder(
-    orderComponents: OrderComponents[],
-    accountAddress?: string,
+    orderComponents: readonly OrderComponents[],
+    { account }: { account?: AccountOption } = {},
   ): Promise<OrderWithCounter[]> {
-    const signer = await this._getSigner(accountAddress)
+    assertBulkOrderCount(orderComponents.length)
+    const walletClient = this._requireWalletClient()
+    const { tree, typedData } =
+      await this._getBulkOrderTypedData(orderComponents)
 
-    const domainData = await this._getDomainData()
-    const tree = getBulkOrderTree(orderComponents)
-    const bulkOrderType = tree.types
-    const chunks = tree.getDataToSign()
-    const value = { tree: chunks }
-
-    const signature = this._compactOffererSignature(
-      await signer.signTypedData(domainData, bulkOrderType, value),
-      TypedDataEncoder.hash(domainData, bulkOrderType, value),
+    const signature = await this._compactOffererSignature(
+      await walletClient.signTypedData({
+        account: this._getAccount(account),
+        ...(typedData as any),
+      }),
+      hashTypedData(typedData as any),
       orderComponents.map(({ offerer }) => offerer),
     )
 
@@ -710,19 +843,18 @@ export class Seaport {
     // proof. At any other length it checks the whole value against the single
     // order's digest, which this signature does not cover, so the orders would
     // be returned but could never be fulfilled.
-    const signatureLength = ethers.dataLength(signature)
+    const signatureLength = size(signature)
     if (signatureLength !== 64 && signatureLength !== 65) {
-      throw new Error(
+      throw new SeaportError(
+        "INVALID_BULK_SIGNATURE",
         `Seaport only reads a 64 or 65 byte signature as a bulk order signature, but the signer returned ${signatureLength} bytes, as a contract wallet with more than one owner does. Sign these orders one at a time with signOrder or createOrder instead.`,
       )
     }
 
-    const orders: OrderWithCounter[] = orderComponents.map((parameters, i) => ({
+    return orderComponents.map((parameters, i) => ({
       parameters,
       signature: tree.getEncodedProofAndSignature(i, signature),
     }))
-
-    return orders
   }
 
   /**
@@ -735,101 +867,102 @@ export class Seaport {
    * 1-of-1 Safe returns its owner's r, s and v over the Safe's own message
    * hash), and the wallet verifies it in exactly that form, so rewriting it to
    * 64 bytes leaves the order unfulfillable. Its v can also be a value the
-   * ECDSA path never uses, such as the 31 or 32 of a Safe eth_sign signature,
-   * which ethers refuses to parse.
+   * ECDSA path never uses, such as the 31 or 32 of a Safe eth_sign signature.
    */
-  private _compactOffererSignature(
-    signature: string,
-    digest: string,
-    offerers: string[],
-  ): string {
-    if (signature.length !== 132) {
+  private async _compactOffererSignature(
+    signature: Hex,
+    digest: Hex,
+    offerers: Address[],
+  ): Promise<Hex> {
+    if (size(signature) !== 65) {
       return signature
     }
 
-    let recoveredSigner: string
+    let recoveredSigner: Address
+    let compact: Hex
     try {
-      recoveredSigner = ethers.recoverAddress(digest, signature)
+      const parsed = parseSignature(signature)
+      if (parsed.yParity === undefined || parsed.yParity > 1) {
+        return signature
+      }
+      recoveredSigner = await recoverAddress({ hash: digest, signature })
+      compact = serializeCompactSignature(signatureToCompactSignature(parsed))
     } catch {
       return signature
     }
 
-    return offerers.every(
-      offerer => offerer.toLowerCase() === recoveredSigner.toLowerCase(),
-    )
-      ? ethers.Signature.from(signature).compactSerialized
+    return offerers.every(offerer => isAddressEqual(offerer, recoveredSigner))
+      ? compact
       : signature
+  }
+
+  private _seaportTransaction<
+    F extends
+      | "cancel"
+      | "incrementCounter"
+      | "validate"
+      | "matchOrders"
+      | "matchAdvancedOrders",
+  >(
+    functionName: F,
+    args: readonly unknown[],
+    { account, domain, overrides }: TransactionOptions,
+  ): TransactionMethods<SeaportFunctionResult<F>> {
+    return getTransactionMethods({
+      clients: this.clients,
+      account: this._resolveAccount(account),
+      address: this.seaportAddress,
+      abi: seaportAbi,
+      functionName,
+      args: args as any,
+      domain,
+      overrides,
+    }) as unknown as TransactionMethods<SeaportFunctionResult<F>>
   }
 
   /**
    * Cancels a list of orders so that they are no longer fulfillable.
    *
    * @param orders list of order components
-   * @param accountAddress optional account address from which to cancel the orders from.
-   * @param domain optional domain to be hashed and appended to calldata
-   * @param overrides any transaction overrides the client wants, ignored if not set
+   * @param options.account the account to cancel from. Defaults to the wallet client's account.
+   * @param options.domain optional domain to be hashed and appended to calldata
+   * @param options.overrides transaction overrides
    * @returns the set of transaction methods that can be used
    */
   public cancelOrders(
     orders: OrderComponents[],
-    accountAddress?: string,
-    domain?: string,
-    overrides?: Overrides,
-  ): TransactionMethods<ContractMethodReturnType<SeaportContract, "cancel">> {
-    return getTransactionMethods(
-      this._getSigner(accountAddress),
-      this.contract,
-      "cancel",
-      [orders, overrides],
-      domain,
-    )
+    options: TransactionOptions = {},
+  ): TransactionMethods<SeaportFunctionResult<"cancel">> {
+    return this._seaportTransaction("cancel", [orders], options)
   }
 
   /**
-   * Bulk cancels all existing orders for a given account
-   * @param offerer the account to bulk cancel orders on
-   * @param domain optional domain to be hashed and appended to calldata
-   * @param overrides any transaction overrides the client wants, ignored if not set
+   * Bulk cancels all existing orders for the sending account by incrementing its counter.
+   * @param options.account the account whose orders to cancel. Defaults to the wallet client's account.
+   * @param options.domain optional domain to be hashed and appended to calldata
+   * @param options.overrides transaction overrides
    * @returns the set of transaction methods that can be used
    */
   public bulkCancelOrders(
-    offerer?: string,
-    domain?: string,
-    overrides?: Overrides,
-  ): TransactionMethods<
-    ContractMethodReturnType<SeaportContract, "incrementCounter">
-  > {
-    return getTransactionMethods(
-      this._getSigner(offerer),
-      this.contract,
-      "incrementCounter",
-      [overrides],
-      domain,
-    )
+    options: TransactionOptions = {},
+  ): TransactionMethods<SeaportFunctionResult<"incrementCounter">> {
+    return this._seaportTransaction("incrementCounter", [], options)
   }
 
   /**
-   * Approves a list of orders on-chain. This allows accounts to fulfill the order without requiring
-   * a signature. Can also check if an order is valid using `staticCall`
+   * Approves a list of orders onchain. This allows accounts to fulfill the order without requiring
+   * a signature. Can also check if an order is valid with `simulate`.
    * @param orders list of order structs
-   * @param accountAddress optional account address to approve orders.
-   * @param domain optional domain to be hashed and appended to calldata
-   * @param overrides any transaction overrides the client wants, ignored if not set
+   * @param options.account the account to validate from. Defaults to the wallet client's account.
+   * @param options.domain optional domain to be hashed and appended to calldata
+   * @param options.overrides transaction overrides
    * @returns the set of transaction methods that can be used
    */
   public validate(
     orders: Order[],
-    accountAddress?: string,
-    domain?: string,
-    overrides?: Overrides,
-  ): TransactionMethods<ContractMethodReturnType<SeaportContract, "validate">> {
-    return getTransactionMethods(
-      this._getSigner(accountAddress),
-      this.contract,
-      "validate",
-      [orders, overrides],
-      domain,
-    )
+    options: TransactionOptions = {},
+  ): TransactionMethods<SeaportFunctionResult<"validate">> {
+    return this._seaportTransaction("validate", [orders], options)
   }
 
   /**
@@ -837,19 +970,29 @@ export class Seaport {
    * @param orderHash the hash of the order
    * @returns an order status struct
    */
-  public async getOrderStatus(orderHash: string): Promise<OrderStatus> {
-    const result = await this.contract.getOrderStatus(orderHash)
-    const [isValidated, isCancelled, totalFilled, totalSize] = result
+  public async getOrderStatus(orderHash: Hex): Promise<OrderStatus> {
+    const [isValidated, isCancelled, totalFilled, totalSize] =
+      await this.publicClient.readContract({
+        address: this.seaportAddress,
+        abi: seaportAbi,
+        functionName: "getOrderStatus",
+        args: [orderHash],
+      })
     return { isValidated, isCancelled, totalFilled, totalSize }
   }
 
   /**
    * Gets the counter of a given offerer
    * @param offerer the offerer to get the counter of
-   * @returns counter as a number
+   * @returns the counter
    */
-  public getCounter(offerer: string): Promise<bigint> {
-    return this.contract.getCounter(offerer)
+  public getCounter(offerer: Address): Promise<bigint> {
+    return this.publicClient.readContract({
+      address: this.seaportAddress,
+      abi: seaportAbi,
+      functionName: "getCounter",
+      args: [offerer],
+    })
   }
 
   /**
@@ -858,7 +1001,7 @@ export class Seaport {
    */
   private async _getOrderStatusForFulfiller(
     order: OrderWithCounter,
-    fulfillerAddress: string,
+    fulfillerAddress: Address,
   ): Promise<OrderStatus> {
     const orderParameters = order.parameters
     const [orderStatus, counter] = await Promise.all([
@@ -866,46 +1009,41 @@ export class Seaport {
       this.getCounter(orderParameters.offerer),
     ])
 
-    if (BigInt(orderParameters.counter) === counter) {
+    if (orderParameters.counter === counter) {
       return orderStatus
     }
 
     const currentStatus = await this.getOrderStatus(
-      this.getOrderHash({ ...orderParameters, counter: counter.toString() }),
+      this.getOrderHash({ ...orderParameters, counter }),
     )
     if (
       currentStatus.isCancelled ||
       currentStatus.isValidated ||
-      orderParameters.offerer.toLowerCase() === fulfillerAddress.toLowerCase()
+      isAddressEqual(orderParameters.offerer, fulfillerAddress)
     ) {
       return currentStatus
     }
 
     try {
-      await this.contract.validate.staticCall([order], {
-        from: fulfillerAddress,
+      await this.publicClient.simulateContract({
+        address: this.seaportAddress,
+        abi: seaportAbi,
+        functionName: "validate",
+        args: [[order]],
+        account: fulfillerAddress,
       })
       return currentStatus
     } catch (error) {
       // Only a signature rejection establishes that the counter invalidated
       // the order. Surface provider errors instead of silently dropping it.
+      const revert =
+        error instanceof BaseError
+          ? error.walk(e => e instanceof ContractFunctionRevertedError)
+          : undefined
       if (
-        typeof error !== "object" ||
-        error === null ||
-        !("data" in error) ||
-        typeof error.data !== "string" ||
-        !ethers.isHexString(error.data) ||
-        error.data.length < 10
-      )
-        throw error
-      const reason = this.contract.interface.getError(
-        error.data.slice(0, 10),
-      )?.name
-      if (
-        reason === "InvalidSigner" ||
-        reason === "InvalidSignature" ||
-        reason === "BadContractSignature" ||
-        reason === "BadSignatureV"
+        revert instanceof ContractFunctionRevertedError &&
+        revert.data?.errorName &&
+        SIGNATURE_REJECTIONS.has(revert.data.errorName)
       ) {
         return { ...currentStatus, isCancelled: true }
       }
@@ -914,127 +1052,30 @@ export class Seaport {
   }
 
   /**
-   * Calculates the order hash of order components so we can forgo executing a request to the contract
-   * This saves us RPC calls and latency.
+   * Calculates the order hash of order components locally, without an RPC call.
    */
-  public getOrderHash = (orderComponents: OrderComponents): string => {
-    const offerItemTypeString =
-      "OfferItem(uint8 itemType,address token,uint256 identifierOrCriteria,uint256 startAmount,uint256 endAmount)"
-    const considerationItemTypeString =
-      "ConsiderationItem(uint8 itemType,address token,uint256 identifierOrCriteria,uint256 startAmount,uint256 endAmount,address recipient)"
-    const orderComponentsPartialTypeString =
-      "OrderComponents(address offerer,address zone,OfferItem[] offer,ConsiderationItem[] consideration,uint8 orderType,uint256 startTime,uint256 endTime,bytes32 zoneHash,uint256 salt,bytes32 conduitKey,uint256 counter)"
-    const orderTypeString = `${orderComponentsPartialTypeString}${considerationItemTypeString}${offerItemTypeString}`
-
-    const offerItemTypeHash = ethers.keccak256(
-      ethers.toUtf8Bytes(offerItemTypeString),
-    )
-    const considerationItemTypeHash = ethers.keccak256(
-      ethers.toUtf8Bytes(considerationItemTypeString),
-    )
-    const orderTypeHash = ethers.keccak256(ethers.toUtf8Bytes(orderTypeString))
-
-    const offerHash = ethers.keccak256(
-      "0x" +
-        orderComponents.offer
-          .map(offerItem => {
-            return ethers
-              .keccak256(
-                "0x" +
-                  [
-                    offerItemTypeHash.slice(2),
-                    offerItem.itemType.toString().padStart(64, "0"),
-                    offerItem.token.slice(2).padStart(64, "0"),
-                    ethers
-                      .toBeHex(offerItem.identifierOrCriteria)
-                      .slice(2)
-                      .padStart(64, "0"),
-                    ethers
-                      .toBeHex(offerItem.startAmount)
-                      .slice(2)
-                      .padStart(64, "0"),
-                    ethers
-                      .toBeHex(offerItem.endAmount)
-                      .slice(2)
-                      .padStart(64, "0"),
-                  ].join(""),
-              )
-              .slice(2)
-          })
-          .join(""),
-    )
-
-    const considerationHash = ethers.keccak256(
-      "0x" +
-        orderComponents.consideration
-          .map(considerationItem => {
-            return ethers
-              .keccak256(
-                "0x" +
-                  [
-                    considerationItemTypeHash.slice(2),
-                    considerationItem.itemType.toString().padStart(64, "0"),
-                    considerationItem.token.slice(2).padStart(64, "0"),
-                    ethers
-                      .toBeHex(considerationItem.identifierOrCriteria)
-                      .slice(2)
-                      .padStart(64, "0"),
-                    ethers
-                      .toBeHex(considerationItem.startAmount)
-                      .slice(2)
-                      .padStart(64, "0"),
-                    ethers
-                      .toBeHex(considerationItem.endAmount)
-                      .slice(2)
-                      .padStart(64, "0"),
-                    considerationItem.recipient.slice(2).padStart(64, "0"),
-                  ].join(""),
-              )
-              .slice(2)
-          })
-          .join(""),
-    )
-
-    const derivedOrderHash = ethers.keccak256(
-      "0x" +
-        [
-          orderTypeHash.slice(2),
-          orderComponents.offerer.slice(2).padStart(64, "0"),
-          orderComponents.zone.slice(2).padStart(64, "0"),
-          offerHash.slice(2),
-          considerationHash.slice(2),
-          orderComponents.orderType.toString().padStart(64, "0"),
-          ethers.toBeHex(orderComponents.startTime).slice(2).padStart(64, "0"),
-          ethers.toBeHex(orderComponents.endTime).slice(2).padStart(64, "0"),
-          orderComponents.zoneHash.slice(2),
-          ethers.toBeHex(orderComponents.salt).slice(2).padStart(64, "0"),
-          orderComponents.conduitKey.slice(2).padStart(64, "0"),
-          ethers.toBeHex(orderComponents.counter).slice(2).padStart(64, "0"),
-        ].join(""),
-    )
-
-    return derivedOrderHash
+  public getOrderHash(orderComponents: OrderComponents): Hex {
+    return getOrderHash(orderComponents)
   }
 
   /**
    * Fulfills an order through either the basic method or the standard method
    * Units to fill are denominated by the max possible size of the order, which is the greatest common denominator (GCD).
    * We expose a helper to get this: getMaximumSizeForOrder
-   * i.e. If the maximum size of an order is 4, supplying 2 as the units to fulfill will fill half of the order: ;
-   * @param input
+   * i.e. If the maximum size of an order is 4, supplying 2 as the units to fulfill will fill half of the order.
    * @param input.order The standard order struct
    * @param input.unitsToFill the number of units to fill for the given order. Only used if you wish to partially fill an order
    * @param input.offerCriteria an array of criteria with length equal to the number of offer criteria items
    * @param input.considerationCriteria an array of criteria with length equal to the number of consideration criteria items
    * @param input.tips an array of optional condensed consideration items to be added onto a fulfillment
    * @param input.extraData extra data supplied to the order
-   * @param input.accountAddress optional address from which to fulfill the order from
+   * @param input.account the account to fulfill from. Defaults to the wallet client's account.
    * @param input.conduitKey the conduitKey to source approvals from
-   * @param input.recipientAddress optional recipient to forward the offer to as opposed to the fulfiller.
+   * @param input.recipient optional recipient to forward the offer to as opposed to the fulfiller.
    *                               Defaults to the zero address which means the offer goes to the fulfiller
    * @param input.domain optional domain to be hashed and appended to calldata
    * @param input.exactApproval optional boolean to indicate whether the approval should be exact or not
-   * @param input.overrides any transaction overrides the client wants, ignored if not set
+   * @param input.overrides transaction overrides
    * @returns a use case containing the set of approval actions and fulfillment action
    */
   public async fulfillOrder({
@@ -1044,37 +1085,17 @@ export class Seaport {
     considerationCriteria = [],
     tips = [],
     extraData = "0x",
-    accountAddress,
+    account,
     conduitKey = this.defaultConduitKey,
-    recipientAddress = ethers.ZeroAddress,
+    recipient: recipientAddress = zeroAddress,
     domain,
     exactApproval = false,
     overrides,
-  }: {
-    order: OrderWithCounter
-    unitsToFill?: BigNumberish
-    offerCriteria?: InputCriteria[]
-    considerationCriteria?: InputCriteria[]
-    tips?: TipInputItem[]
-    extraData?: string
-    accountAddress?: string
-    conduitKey?: string
-    recipientAddress?: string
-    domain?: string
-    exactApproval?: boolean
-    overrides?: Overrides
-  }): Promise<
-    OrderUseCase<
-      ExchangeAction<
-        ContractMethodReturnType<
-          SeaportContract,
-          "fulfillBasicOrder" | "fulfillOrder" | "fulfillAdvancedOrder"
-        >
-      >
-    >
+  }: FulfillOrderDetails & FulfillOptions): Promise<
+    OrderUseCase<ExchangeAction<boolean>>
   > {
     if (!order.signature) {
-      throw new Error("Order is missing signature")
+      throw new SeaportError("MISSING_SIGNATURE", "Order is missing signature")
     }
 
     assertUnitsToFillIsPositive(unitsToFill)
@@ -1082,9 +1103,8 @@ export class Seaport {
     const { parameters: orderParameters } = order
     const { offerer, offer, consideration } = orderParameters
 
-    const fulfiller = await this._getSigner(accountAddress)
-
-    const fulfillerAddress = await fulfiller.getAddress()
+    const fulfiller = this._getAccount(account)
+    const fulfillerAddress = accountAddress(fulfiller)
 
     const offererOperator = this._getConduit(orderParameters.conduitKey)
 
@@ -1105,7 +1125,7 @@ export class Seaport {
         owner: offerer,
         items: offer,
         criterias: offerCriteria,
-        provider: this.provider,
+        publicClient: this.publicClient,
         operator: offererOperator,
       }),
       // Get fulfiller balances and approvals of all items in the set, as offer items
@@ -1118,14 +1138,12 @@ export class Seaport {
         owner: fulfillerAddress,
         items: [...offer, ...consideration, ...tipConsiderationItems],
         criterias: [...offerCriteria, ...considerationCriteria],
-        provider: this.provider,
+        publicClient: this.publicClient,
         operator: fulfillerOperator,
       }),
-      this.provider.getBlock("latest"),
+      this.publicClient.getBlock({ blockTag: "latest" }),
       this._getOrderStatusForFulfiller(order, fulfillerAddress),
     ])
-
-    const currentBlockTimestamp = currentBlock!.timestamp
 
     scaleOrderStatusToMaxUnits(order, orderStatus)
 
@@ -1139,7 +1157,7 @@ export class Seaport {
     const timeBasedItemParams = {
       startTime: sanitizedOrder.parameters.startTime,
       endTime: sanitizedOrder.parameters.endTime,
-      currentBlockTimestamp,
+      currentBlockTimestamp: currentBlock.timestamp,
       ascendingAmountTimestampBuffer:
         this.config.ascendingAmountFulfillmentBuffer,
     }
@@ -1148,6 +1166,12 @@ export class Seaport {
       recipientAddress,
       fulfillerAddress,
     )
+
+    const target = {
+      clients: this.clients,
+      account: fulfiller,
+      seaportAddress: this.seaportAddress,
+    }
 
     // We use basic fulfills as they are more optimal for simple and "hot" use cases
     // We cannot use basic fulfill if user is trying to partially fill though,
@@ -1162,18 +1186,16 @@ export class Seaport {
         tipConsiderationItems,
       )
     ) {
-      // TODO: Use fulfiller proxy if there are approvals needed directly, but none needed for proxy
       return fulfillBasicOrder(
         {
+          ...target,
           order: sanitizedOrder,
-          seaportContract: this.contract,
           offererBalancesAndApprovals,
           fulfillerBalancesAndApprovals,
           timeBasedItemParams,
           conduitKey,
           offererOperator,
           fulfillerOperator,
-          signer: fulfiller,
           tips: tipConsiderationItems,
           domain,
           overrides,
@@ -1185,6 +1207,7 @@ export class Seaport {
     // Else, we fallback to the standard fulfill order
     return fulfillStandardOrder(
       {
+        ...target,
         order: sanitizedOrder,
         unitsToFill,
         totalFilled,
@@ -1193,12 +1216,10 @@ export class Seaport {
         considerationCriteria,
         tips: tipConsiderationItems,
         extraData,
-        seaportContract: this.contract,
         offererBalancesAndApprovals,
         fulfillerBalancesAndApprovals,
         timeBasedItemParams,
         conduitKey,
-        signer: fulfiller,
         offererOperator,
         fulfillerOperator,
         recipientAddress,
@@ -1211,56 +1232,48 @@ export class Seaport {
   }
 
   /**
-   * Fulfills an order through best-effort fashion. Orders that fail will not revert the whole transaction
+   * Fulfills orders in a best-effort fashion. Orders that fail will not revert the whole transaction
    * unless there's an issue with approvals or balance checks
-   * @param input
    * @param input.fulfillOrderDetails list of helper order details
-   * @param input.accountAddress the account to fulfill orders on
+   * @param input.account the account to fulfill from. Defaults to the wallet client's account.
    * @param input.conduitKey the key from which to source approvals from
-   * @param input.recipientAddress optional recipient to forward the offer to as opposed to the fulfiller.
+   * @param input.recipient optional recipient to forward the offer to as opposed to the fulfiller.
    *                               Defaults to the zero address which means the offer goes to the fulfiller
    * @param input.domain optional domain to be hashed and appended to calldata
    * @param input.exactApproval optional boolean to indicate whether the approval should be exact or not
-   * @param input.overrides any transaction overrides the client wants, ignored if not set
+   * @param input.overrides transaction overrides
    * @returns a use case containing the set of approval actions and fulfillment action
    */
   public async fulfillOrders({
     fulfillOrderDetails,
-    accountAddress,
+    account,
     conduitKey = this.defaultConduitKey,
-    recipientAddress = ethers.ZeroAddress,
+    recipient: recipientAddress = zeroAddress,
     domain,
     exactApproval = false,
     overrides,
-  }: {
-    fulfillOrderDetails: {
-      order: OrderWithCounter
-      unitsToFill?: BigNumberish
-      offerCriteria?: InputCriteria[]
-      considerationCriteria?: InputCriteria[]
-      tips?: TipInputItem[]
-      extraData?: string
-    }[]
-    accountAddress?: string
-    conduitKey?: string
-    recipientAddress?: string
-    domain?: string
-    exactApproval?: boolean
-    overrides?: Overrides
-  }) {
+  }: FulfillOptions & {
+    fulfillOrderDetails: FulfillOrderDetails[]
+  }): Promise<
+    OrderUseCase<
+      ExchangeAction<SeaportFunctionResult<"fulfillAvailableAdvancedOrders">>
+    >
+  > {
     if (
       fulfillOrderDetails.some(orderDetails => !orderDetails.order.signature)
     ) {
-      throw new Error("All orders must include signatures")
+      throw new SeaportError(
+        "MISSING_SIGNATURE",
+        "All orders must include signatures",
+      )
     }
 
     for (const { unitsToFill } of fulfillOrderDetails) {
       assertUnitsToFillIsPositive(unitsToFill)
     }
 
-    const fulfiller = await this._getSigner(accountAddress)
-
-    const fulfillerAddress = await fulfiller.getAddress()
+    const fulfiller = this._getAccount(account)
+    const fulfillerAddress = accountAddress(fulfiller)
 
     const allOffererOperators = fulfillOrderDetails.map(({ order }) =>
       this._getConduit(order.parameters.conduitKey),
@@ -1304,7 +1317,7 @@ export class Seaport {
             items: order.parameters.offer,
             criterias: offerCriteria,
             operator: allOffererOperators[i],
-            provider: this.provider,
+            publicClient: this.publicClient,
           }),
         ),
       ),
@@ -1323,9 +1336,9 @@ export class Seaport {
         ],
         criterias: [...allOfferCriteria, ...allConsiderationCriteria],
         operator: fulfillerOperator,
-        provider: this.provider,
+        publicClient: this.publicClient,
       }),
-      this.provider.getBlock("latest"),
+      this.publicClient.getBlock({ blockTag: "latest" }),
       Promise.all(
         fulfillOrderDetails.map(({ order }) =>
           this._getOrderStatusForFulfiller(order, fulfillerAddress),
@@ -1334,36 +1347,33 @@ export class Seaport {
     ])
 
     const ordersMetadata: FulfillOrdersMetadata = fulfillOrderDetails.map(
-      (orderDetails, index) => {
-        const order = {
-          order: orderDetails.order,
-          orderHash: this.getOrderHash(orderDetails.order.parameters),
-          unitsToFill: orderDetails.unitsToFill,
-          orderStatus: scaleOrderStatusToMaxUnits(
-            orderDetails.order,
-            orderStatuses[index],
-          ),
-          offerCriteria: orderDetails.offerCriteria ?? [],
-          considerationCriteria: orderDetails.considerationCriteria ?? [],
-          tips: allTipItems[index],
-          extraData: orderDetails.extraData ?? "0x",
-          offererBalancesAndApprovals: offerersBalancesAndApprovals[index],
-          offererOperator: allOffererOperators[index],
-        }
-
-        return order
-      },
+      (orderDetails, index) => ({
+        order: orderDetails.order,
+        orderHash: this.getOrderHash(orderDetails.order.parameters),
+        unitsToFill: orderDetails.unitsToFill,
+        orderStatus: scaleOrderStatusToMaxUnits(
+          orderDetails.order,
+          orderStatuses[index],
+        ),
+        offerCriteria: orderDetails.offerCriteria ?? [],
+        considerationCriteria: orderDetails.considerationCriteria ?? [],
+        tips: allTipItems[index],
+        extraData: orderDetails.extraData ?? "0x",
+        offererBalancesAndApprovals: offerersBalancesAndApprovals[index],
+        offererOperator: allOffererOperators[index],
+      }),
     )
 
     return fulfillAvailableOrders({
+      clients: this.clients,
+      account: fulfiller,
+      seaportAddress: this.seaportAddress,
       ordersMetadata,
-      seaportContract: this.contract,
       fulfillerBalancesAndApprovals,
-      currentBlockTimestamp: currentBlock!.timestamp,
+      currentBlockTimestamp: currentBlock.timestamp,
       ascendingAmountTimestampBuffer:
         this.config.ascendingAmountFulfillmentBuffer,
       fulfillerOperator,
-      signer: fulfiller,
       conduitKey,
       recipientAddress,
       fulfillerAddress,
@@ -1386,36 +1396,27 @@ export class Seaport {
    * @param input.fulfillments The list of fulfillments pairing offer and consideration
    *   components across the provided orders.
    * @param input.overrides Transaction overrides (e.g. `{ value }` for ETH-based matches).
-   * @param input.accountAddress Optional address to send the transaction from.
+   * @param input.account Optional account to send the transaction from.
    * @param input.domain Optional domain to be hashed and appended to calldata.
-   * @returns A set of transaction methods (transact, estimateGas, staticCall, buildTransaction).
+   * @returns A set of transaction methods (transact, estimateGas, simulate, buildTransaction).
    */
   public matchOrders({
     orders,
     fulfillments,
-    overrides,
-    accountAddress,
-    domain,
-  }: {
+    ...options
+  }: TransactionOptions & {
     orders: (OrderWithCounter | Order)[]
     fulfillments: MatchOrdersFulfillment[]
-    overrides?: Overrides
-    accountAddress?: string
-    domain?: string
-  }): TransactionMethods<
-    ContractMethodReturnType<SeaportContract, "matchOrders">
-  > {
+  }): TransactionMethods<SeaportFunctionResult<"matchOrders">> {
     this._validateMatchOrdersNativeValue(
       orders.map(o => o.parameters),
-      overrides,
+      options.overrides,
     )
 
-    return getTransactionMethods(
-      this._getSigner(accountAddress),
-      this.contract,
+    return this._seaportTransaction(
       "matchOrders",
-      [orders, fulfillments, overrides],
-      domain,
+      [orders, fulfillments],
+      options,
     )
   }
 
@@ -1438,61 +1439,54 @@ export class Seaport {
    * @param input.recipient The address to receive any unspent offer item amounts or
    *   native tokens remaining after all fulfillments are applied.
    * @param input.overrides Transaction overrides (e.g. `{ value }` for ETH-based matches).
-   * @param input.accountAddress Optional address to send the transaction from.
+   * @param input.account Optional account to send the transaction from.
    * @param input.domain Optional domain to be hashed and appended to calldata.
-   * @returns A set of transaction methods (transact, estimateGas, staticCall, buildTransaction).
+   * @returns A set of transaction methods (transact, estimateGas, simulate, buildTransaction).
    */
   public matchAdvancedOrders({
     orders,
     criteriaResolvers,
     fulfillments,
     recipient,
-    overrides,
-    accountAddress,
-    domain,
-  }: {
+    ...options
+  }: TransactionOptions & {
     orders: AdvancedOrder[]
     criteriaResolvers: CriteriaResolver[]
     fulfillments: MatchOrdersFulfillment[]
-    recipient: string
-    overrides?: Overrides
-    accountAddress?: string
-    domain?: string
-  }): TransactionMethods<
-    ContractMethodReturnType<SeaportContract, "matchAdvancedOrders">
-  > {
+    recipient: Address
+  }): TransactionMethods<SeaportFunctionResult<"matchAdvancedOrders">> {
     this._validateMatchOrdersNativeValue(
       orders.map(o => o.parameters),
-      overrides,
+      options.overrides,
     )
 
-    return getTransactionMethods(
-      this._getSigner(accountAddress),
-      this.contract,
+    return this._seaportTransaction(
       "matchAdvancedOrders",
-      [orders, criteriaResolvers, fulfillments, recipient, overrides],
-      domain,
+      [orders, criteriaResolvers, fulfillments, recipient],
+      options,
     )
   }
 
   /**
    * Set a domain on the canonical domain registry.
    * @param domain The domain to set
-   * @param accountAddress Address to send the transaction from
-   * @param overrides Any transaction overrides the client wants, ignored if not set
-   * @returns The domain tag (4 byte keccak hash of the domain)
+   * @param options.account the account to send from. Defaults to the wallet client's account.
+   * @param options.overrides transaction overrides
+   * @returns transaction methods; `simulate` returns the domain tag (4 byte keccak hash of the domain)
    */
   public setDomain(
     domain: string,
-    accountAddress?: string,
-    overrides?: Overrides,
-  ): TransactionMethods<ContractMethodReturnType<DomainRegistry, "setDomain">> {
-    return getTransactionMethods(
-      this._getSigner(accountAddress),
-      this.domainRegistry,
-      "setDomain",
-      [domain, overrides],
-    )
+    { account, overrides }: Omit<TransactionOptions, "domain"> = {},
+  ): TransactionMethods<Hex> {
+    return getTransactionMethods({
+      clients: this.clients,
+      account: this._resolveAccount(account),
+      address: this.domainRegistryAddress,
+      abi: domainRegistryAbi,
+      functionName: "setDomain",
+      args: [domain],
+      overrides,
+    })
   }
 
   /**
@@ -1500,8 +1494,13 @@ export class Seaport {
    * @param tag The domain tag.
    * @returns The number of domains registered under the tag.
    */
-  public getNumberOfDomains(tag: string): Promise<bigint> {
-    return this.domainRegistry.getNumberOfDomains(tag)
+  public getNumberOfDomains(tag: Hex): Promise<bigint> {
+    return this.publicClient.readContract({
+      address: this.domainRegistryAddress,
+      abi: domainRegistryAbi,
+      functionName: "getNumberOfDomains",
+      args: [tag],
+    })
   }
 
   /**
@@ -1510,9 +1509,14 @@ export class Seaport {
    * @param index The index.
    * @returns The domain at the index for the given tag.
    */
-  public async getDomain(tag: string, index: number): Promise<string> {
+  public async getDomain(tag: Hex, index: number | bigint): Promise<string> {
     try {
-      return await this.domainRegistry.getDomain(tag, index)
+      return await this.publicClient.readContract({
+        address: this.domainRegistryAddress,
+        abi: domainRegistryAbi,
+        functionName: "getDomain",
+        args: [tag, BigInt(index)],
+      })
     } catch (error) {
       // The registry reads `_registry[tag].length - 1` before bounds-checking
       // the index, so a tag with no registered domains underflows and reverts
@@ -1520,12 +1524,13 @@ export class Seaport {
       // deployed and immutable, so the empty case is translated here. A tag
       // that does have domains already reverts with DomainIndexOutOfRange and
       // is left to propagate untouched.
-      const totalDomains = await this.domainRegistry
-        .getNumberOfDomains(tag)
-        .catch(() => undefined)
+      const totalDomains = await this.getNumberOfDomains(tag).catch(
+        () => undefined,
+      )
 
       if (totalDomains === 0n) {
-        throw new Error(
+        throw new SeaportError(
+          "DOMAIN_INDEX_OUT_OF_RANGE",
           `No domains are registered under tag ${tag}, so index ${index} is out of range.`,
         )
       }
@@ -1539,21 +1544,38 @@ export class Seaport {
    * @param tag The domain tag.
    * @returns The domains registered under the tag.
    */
-  public async getDomains(tag: string): Promise<string[]> {
+  public async getDomains(tag: Hex): Promise<string[]> {
     try {
-      return await this.domainRegistry.getDomains(tag)
-    } catch {
-      // If there are too many domains set under the tag, it will revert when trying to return in memory.
-      // This fallback will manually query each index to get the full list of domains.
-      const totalDomains = await this.domainRegistry.getNumberOfDomains(tag)
+      return [
+        ...(await this.publicClient.readContract({
+          address: this.domainRegistryAddress,
+          abi: domainRegistryAbi,
+          functionName: "getDomains",
+          args: [tag],
+        })),
+      ]
+    } catch (error) {
+      // A tag with too many domains fails when the registry tries to return
+      // them all in memory, so read them one index at a time. A network or
+      // rate-limit failure is not that, and is rethrown rather than answered
+      // with a burst of more calls.
+      if (isTransportFailure(error)) {
+        throw error
+      }
 
-      const domainArray = Promise.all(
-        [...Array(Number(totalDomains)).keys()].map(i =>
-          this.domainRegistry.getDomain(tag, i),
-        ),
-      )
-
-      return await domainArray
+      const totalDomains = Number(await this.getNumberOfDomains(tag))
+      const domains: string[] = []
+      for (let start = 0; start < totalDomains; start += DOMAIN_READ_BATCH) {
+        domains.push(
+          ...(await Promise.all(
+            Array.from(
+              { length: Math.min(DOMAIN_READ_BATCH, totalDomains - start) },
+              (_, offset) => this.getDomain(tag, start + offset),
+            ),
+          )),
+        )
+      }
+      return domains
     }
   }
 
@@ -1567,7 +1589,7 @@ export class Seaport {
       offer: { itemType: ItemType }[]
       consideration: { itemType: ItemType }[]
     }[],
-    overrides?: Overrides,
+    overrides?: TransactionOverrides,
   ) {
     const hasNativeToken = orderParams.some(
       params =>
@@ -1576,7 +1598,8 @@ export class Seaport {
     )
 
     if (hasNativeToken && overrides?.value == null) {
-      throw new Error(
+      throw new SeaportError(
+        "MISSING_NATIVE_VALUE",
         "Orders contain native ETH items but no `value` was provided in overrides. " +
           "Pass the required ETH amount via `overrides: { value }` to avoid a revert.",
       )
