@@ -5,7 +5,7 @@
 ## Commands
 
 ```bash
-npm install                      # deps; tests also need Foundry (forge, anvil) on PATH
+npm install                      # deps (and husky hooks); tests also need Foundry (forge, anvil) on PATH
 npm run build                    # tsdown: lib/ as ESM (.js, .d.ts) and CJS (.cjs, .d.cts)
 npm run check:package            # load the build through its exports map in ESM and CJS, and type-check a consumer against lib/
 npm test                         # forge build, then mocha against a fresh anvil node
@@ -44,5 +44,5 @@ npm run lint:fix                 # biome autofix
 ## Dependencies and releases
 
 - Dependency updates must be at least 7 days old (`renovate.json` enforces this; pick the newest version past the window). Socket flags anything newer as "recently published".
-- Releases: create a GitHub release `vX.Y.Z` on `main`; `npm-publish.yml` runs the tests and publishes through npm trusted publishing with provenance. Put migration guidance for a major in the release notes, not in a file in the repo.
+- Releases: create a GitHub release `vX.Y.Z` on `main`. `npm-publish.yml` runs the tests in a job without the OIDC permission, then a publish job installs with `--ignore-scripts`, builds, runs `check:package`, checks the tag equals `package.json`'s version, and publishes through npm trusted publishing with provenance (a GitHub prerelease goes to the `next` dist-tag). Third-party actions are pinned by commit SHA. Put migration guidance for a major in the release notes, not in a file in the repo.
 - Bump `version` in `package.json` in the PR that lands on `main` for the release.

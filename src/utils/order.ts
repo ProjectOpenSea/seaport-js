@@ -311,9 +311,7 @@ export const mapOrderAmountsFromUnitsToFill = (
   order: Order,
   { unitsToFill, totalSize }: { unitsToFill: bigint; totalSize: bigint },
 ): Order => {
-  const unitsToFillBn = unitsToFill
-
-  if (unitsToFillBn <= 0n) {
+  if (unitsToFill <= 0n) {
     throw new SeaportError(
       "INVALID_UNITS",
       "Units to fill must be greater than 0",
@@ -331,21 +329,13 @@ export const mapOrderAmountsFromUnitsToFill = (
       ...order.parameters,
       offer: order.parameters.offer.map(item => ({
         ...item,
-        startAmount: multiplyDivision(
-          item.startAmount,
-          unitsToFillBn,
-          totalSize,
-        ),
-        endAmount: multiplyDivision(item.endAmount, unitsToFillBn, totalSize),
+        startAmount: multiplyDivision(item.startAmount, unitsToFill, totalSize),
+        endAmount: multiplyDivision(item.endAmount, unitsToFill, totalSize),
       })),
       consideration: order.parameters.consideration.map(item => ({
         ...item,
-        startAmount: multiplyDivision(
-          item.startAmount,
-          unitsToFillBn,
-          totalSize,
-        ),
-        endAmount: multiplyDivision(item.endAmount, unitsToFillBn, totalSize),
+        startAmount: multiplyDivision(item.startAmount, unitsToFill, totalSize),
+        endAmount: multiplyDivision(item.endAmount, unitsToFill, totalSize),
       })),
     },
     signature: order.signature,
@@ -357,9 +347,7 @@ export function mapTipAmountsFromUnitsToFill(
   unitsToFill: bigint,
   totalSize: bigint,
 ): ConsiderationItem[] {
-  const unitsToFillBn = unitsToFill
-
-  if (unitsToFillBn <= 0n) {
+  if (unitsToFill <= 0n) {
     throw new SeaportError(
       "INVALID_UNITS",
       "Units to fill must be greater than 0",
@@ -368,8 +356,8 @@ export function mapTipAmountsFromUnitsToFill(
 
   return tips.map(tip => ({
     ...tip,
-    startAmount: scaleTipAmount(tip.startAmount, unitsToFillBn, totalSize),
-    endAmount: scaleTipAmount(tip.endAmount, unitsToFillBn, totalSize),
+    startAmount: scaleTipAmount(tip.startAmount, unitsToFill, totalSize),
+    endAmount: scaleTipAmount(tip.endAmount, unitsToFill, totalSize),
   }))
 }
 

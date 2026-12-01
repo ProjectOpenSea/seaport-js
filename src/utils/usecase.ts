@@ -97,6 +97,29 @@ export const executeAllActions = async <
   }
 }
 
+/**
+ * Throws unless the wallet client is on the public client's chain. Every
+ * check before a send or a signature (balances, approvals, order status, gas,
+ * the EIP-712 domain's chain id) reads the public client, so a wallet on
+ * another chain would send or sign for a chain nothing was checked on.
+ */
+export const assertSameChain = async ({
+  publicClient,
+  walletClient,
+}: Clients) => {
+  if (!walletClient) return
+  const [walletChainId, publicChainId] = await Promise.all([
+    walletClient.getChainId(),
+    publicClient.getChainId(),
+  ])
+  if (walletChainId !== publicChainId) {
+    throw new SeaportError(
+      "CHAIN_MISMATCH",
+      `The walletClient is on chain ${walletChainId} but the publicClient is on chain ${publicChainId}. Use clients for the same chain, or switch the wallet's chain.`,
+    )
+  }
+}
+
 /** The four byte tag a domain adds to calldata: the first four bytes of its keccak256. */
 export const getTagFromDomain = (domain: string): Hex =>
   slice(keccak256(stringToHex(domain)), 0, 4)
@@ -155,9 +178,15 @@ export const getTransactionMethods = <
   const { publicClient, walletClient } = clients
   const sender = account ?? walletClient?.account
 
+  // A key the caller left undefined (say `value: maybeValue`) keeps the
+  // value already set, such as the native amount a fulfillment computed.
   const merge = (overrides?: TransactionOverrides): TransactionOverrides => ({
     ...initialOverrides,
-    ...overrides,
+    ...Object.fromEntries(
+      Object.entries(overrides ?? {}).filter(
+        ([, value]) => value !== undefined,
+      ),
+    ),
   })
 
   // Synchronous: encoding the call and the domain tag needs no I/O.
@@ -241,6 +270,7 @@ export const getTransactionMethods = <
           "No account to send from. Pass `account`, or create the walletClient with an account.",
         )
       }
+      await assertSameChain(clients)
       const merged = merge(overrides)
       const { to, data, value } = buildTransaction(merged)
       try {

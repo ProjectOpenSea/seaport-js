@@ -10,12 +10,7 @@ import {
   zeroAddress,
 } from "viem"
 import { seaportAbi } from "../abi"
-import {
-  BasicOrderRouteType,
-  ItemType,
-  NO_CONDUIT,
-  OrderType,
-} from "../constants"
+import { BasicOrderRouteType, ItemType, OrderType } from "../constants"
 import { SeaportError } from "../errors"
 import type {
   AccountOption,
@@ -107,10 +102,17 @@ type SeaportTarget = {
  *    currencies needs to be zero, and the amounts on the 721 item need to be 1
  */
 export const shouldUseBasicFulfill = (
-  { offer, consideration, offerer }: OrderParameters,
+  { offer, consideration, offerer, orderType }: OrderParameters,
   totalFilled: OrderStatus["totalFilled"],
   tips: ConsiderationItem[] = [],
 ) => {
+  // 0. Basic orders encode the order type in two bits of basicOrderType, so
+  // only the four standard types fit. A contract order (4) would be read as
+  // a different route and type.
+  if (orderType > OrderType.PARTIAL_RESTRICTED) {
+    return false
+  }
+
   // 1. The order must not be partially filled
   if (totalFilled !== 0n) {
     return false
@@ -242,7 +244,7 @@ export function fulfillBasicOrder(
     offererOperator,
     fulfillerOperator,
     tips = [],
-    conduitKey = NO_CONDUIT,
+    conduitKey,
     domain,
     overrides,
   }: SeaportTarget & {
@@ -1290,8 +1292,6 @@ export const getAdvancedOrderNumeratorDenominator = (
   let numerator = 1n
   let denominator = 1n
   if (unitsToFill) {
-    const unitsToFillBn = unitsToFill
-
     // maxUnits is the greatest common divisor of every item amount, i.e. the
     // number of units the order can be split into while keeping every fill
     // exact. When item amounts (e.g. once fees are added) share no common
@@ -1299,10 +1299,10 @@ export const getAdvancedOrderNumeratorDenominator = (
     // non-partially-fillable. Requesting more units than that would produce a
     // numerator/denominator greater than 1 (an over-fill), which reverts
     // on-chain with an opaque error, so surface a clear error here instead.
-    if (unitsToFillBn > maxUnits) {
+    if (unitsToFill > maxUnits) {
       throw new SeaportError(
         "INVALID_UNITS",
-        `Cannot fill ${unitsToFillBn} units: this order is only divisible into ${maxUnits} unit(s). ` +
+        `Cannot fill ${unitsToFill} units: this order is only divisible into ${maxUnits} unit(s). ` +
           "This usually means the item amounts (including fees) share no common divisor, " +
           "making the order effectively non-partially-fillable.",
       )
@@ -1313,18 +1313,18 @@ export const getAdvancedOrderNumeratorDenominator = (
     // PartialFillsNotEnabledForOrder, even inside fulfillAvailableAdvancedOrders,
     // so surface that here instead of building a transaction that reverts.
     if (
-      unitsToFillBn < maxUnits &&
+      unitsToFill < maxUnits &&
       (order.parameters.orderType === OrderType.FULL_OPEN ||
         order.parameters.orderType === OrderType.FULL_RESTRICTED)
     ) {
       throw new SeaportError(
         "INVALID_UNITS",
-        `Cannot fill ${unitsToFillBn} of ${maxUnits} units: this order does not allow partial fills, so it can only be filled whole.`,
+        `Cannot fill ${unitsToFill} of ${maxUnits} units: this order does not allow partial fills, so it can only be filled whole.`,
       )
     }
 
-    const unitsGcd = gcd(unitsToFillBn, maxUnits)
-    numerator = unitsToFillBn / unitsGcd
+    const unitsGcd = gcd(unitsToFill, maxUnits)
+    numerator = unitsToFill / unitsGcd
     denominator = maxUnits / unitsGcd
   }
 

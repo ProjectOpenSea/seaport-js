@@ -36,12 +36,8 @@ export const getPresentItemAmount = ({
 }: Pick<Item, "startAmount" | "endAmount"> & {
   timeBasedItemParams?: TimeBasedItemParams
 }): bigint => {
-  const startAmountBn = startAmount
-  const endAmountBn = endAmount
-
   if (!timeBasedItemParams) {
-    // biome-ignore lint/complexity/useMathMinMax: Math.max does not take bigint
-    return startAmountBn > endAmountBn ? startAmountBn : endAmountBn
+    return startAmount > endAmount ? startAmount : endAmount
   }
 
   const {
@@ -52,29 +48,26 @@ export const getPresentItemAmount = ({
     endTime,
   } = timeBasedItemParams
 
-  const startTimeBn = startTime
-  const endTimeBn = endTime
-
-  const duration = endTimeBn - startTimeBn
-  const isAscending = endAmountBn > startAmountBn
+  const duration = endTime - startTime
+  const isAscending = endAmount > startAmount
   const adjustedBlockTimestamp = isAscending
     ? currentBlockTimestamp + BigInt(ascendingAmountTimestampBuffer)
     : currentBlockTimestamp
 
-  if (adjustedBlockTimestamp < startTimeBn) {
-    return startAmountBn
+  if (adjustedBlockTimestamp < startTime) {
+    return startAmount
   }
 
   // A zero-duration order would divide by zero below. Seaport rejects these at
   // _verifyTime (endTime <= block.timestamp reverts InvalidTime), so the value
   // is inert; returning endAmount just avoids a RangeError during derivation.
   if (duration === 0n) {
-    return endAmountBn
+    return endAmount
   }
 
   const elapsed =
-    (adjustedBlockTimestamp > endTimeBn ? endTimeBn : adjustedBlockTimestamp) -
-    startTimeBn
+    (adjustedBlockTimestamp > endTime ? endTime : adjustedBlockTimestamp) -
+    startTime
 
   const remaining = duration - elapsed
 
@@ -82,8 +75,8 @@ export const getPresentItemAmount = ({
   // For offer items, we round down
   // For consideration items, we round up
   return (
-    (startAmountBn * remaining +
-      endAmountBn * elapsed +
+    (startAmount * remaining +
+      endAmount * elapsed +
       (isConsiderationItem ? duration - 1n : 0n)) /
     duration
   )

@@ -188,10 +188,10 @@ export const getInsufficientBalanceAndApprovalAmounts = ({
 
 /**
  * 1. The offerer should have sufficient balance of all offered items.
- * 2. If the order does not indicate proxy utilization, the offerer should have sufficient approvals set
+ * 2. If the order uses no conduit, the offerer should have sufficient approvals set
  *    for the Seaport contract for all offered ERC20, ERC721, and ERC1155 items.
- * 3. If the order does indicate proxy utilization, the offerer should have sufficient approvals set
- *    for their respective proxy contract for all offered ERC20, ERC721, and ERC1155 items.
+ * 3. If the order uses a conduit, the offerer should have sufficient approvals set
+ *    for that conduit for all offered ERC20, ERC721, and ERC1155 items.
  */
 export const validateOfferBalancesAndApprovals = ({
   offer,
@@ -247,16 +247,16 @@ export const validateOfferBalancesAndApprovals = ({
  *    item type that matches the order's offered item type — by way of example, if the fulfilled order offers
  *    an ERC20 item and requires an ERC721 item to the offerer and the same ERC20 item to another recipient,
  *    the fulfiller needs to own the ERC721 item but does not need to own the ERC20 item as it will be sourced from the offerer.
- * 3. If the fulfiller does not elect to utilize a proxy, they need to have sufficient approvals set for the
+ * 3. If the fulfiller uses no conduit, they need to have sufficient approvals set for the
  *    Seaport contract for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order except
  *    for ERC20 items with an item type that matches the order's offered item type.
- * 4. If the fulfiller does elect to utilize a proxy, they need to have sufficient approvals set for their
- *    respective proxy contract for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order
+ * 4. If the fulfiller uses a conduit, they need to have sufficient approvals set for that
+ *    conduit for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order
  *    except for ERC20 items with an item type that matches the order's offered item type.
  * 5. If the fulfilled order specifies Ether (or other native tokens) as consideration items, the fulfiller must
  *    be able to supply the sum total of those items as msg.value.
  *
- * @returns the list of insufficient owner and proxy approvals
+ * @returns the approvals the fulfiller still needs
  */
 export const validateBasicFulfillBalancesAndApprovals = ({
   offer,
@@ -310,22 +310,6 @@ export const validateBasicFulfillBalancesAndApprovals = ({
   return insufficientApprovals
 }
 
-/**
- * When fulfilling a standard order, the following requirements need to be checked to ensure that the order will be fulfillable:
- * 1. Offer checks need to be performed to ensure that the offerer still has sufficient balance and approvals
- * 2. The fulfiller should have sufficient balance of all consideration items after receiving all offered items
- *    — by way of example, if the fulfilled order offers an ERC20 item and requires an ERC721 item to the offerer
- *    and the same ERC20 item to another recipient with an amount less than or equal to the offered amount,
- *    the fulfiller does not need to own the ERC20 item as it will first be received from the offerer.
- * 3. If the fulfiller does not elect to utilize a proxy, they need to have sufficient approvals set for the
- *    Seaport contract for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order.
- * 4. If the fulfiller does elect to utilize a proxy, they need to have sufficient approvals set for their
- *    respective proxy contract for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order.
- * 5. If the fulfilled order specifies Ether (or other native tokens) as consideration items, the fulfiller must
- *    be able to supply the sum total of those items as msg.value.
- *
- * @returns the list of insufficient owner and proxy approvals
- */
 /**
  * Check the fulfiller can cover a whole batch, not just each order in it.
  *
@@ -458,6 +442,22 @@ export const validateCumulativeOffererBalancesAndApprovals = (
   }
 }
 
+/**
+ * When fulfilling a standard order, the following requirements need to be checked to ensure that the order will be fulfillable:
+ * 1. Offer checks need to be performed to ensure that the offerer still has sufficient balance and approvals
+ * 2. The fulfiller should have sufficient balance of all consideration items after receiving all offered items
+ *    — by way of example, if the fulfilled order offers an ERC20 item and requires an ERC721 item to the offerer
+ *    and the same ERC20 item to another recipient with an amount less than or equal to the offered amount,
+ *    the fulfiller does not need to own the ERC20 item as it will first be received from the offerer.
+ * 3. If the fulfiller uses no conduit, they need to have sufficient approvals set for the
+ *    Seaport contract for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order.
+ * 4. If the fulfiller uses a conduit, they need to have sufficient approvals set for that
+ *    conduit for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order.
+ * 5. If the fulfilled order specifies Ether (or other native tokens) as consideration items, the fulfiller must
+ *    be able to supply the sum total of those items as msg.value.
+ *
+ * @returns the approvals the fulfiller still needs
+ */
 export const validateStandardFulfillBalancesAndApprovals = ({
   offer,
   consideration,

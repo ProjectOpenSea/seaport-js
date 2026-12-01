@@ -17,11 +17,7 @@ type BulkOrderElements<T> =
  * A bulk order signature as Seaport reads it: the 64 or 65 byte signature, the
  * order's three byte index in the tree, then the proof as a fixed uint256 array.
  */
-const encodeProof = (
-  key: number,
-  proof: Hex[],
-  signature: Hex = `0x${"ff".repeat(64)}`,
-): Hex =>
+const encodeProof = (key: number, proof: Hex[], signature: Hex): Hex =>
   concat([
     signature,
     toHex(key, { size: 3 }),
