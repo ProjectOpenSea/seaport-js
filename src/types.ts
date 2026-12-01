@@ -146,40 +146,47 @@ export type OrderWithCounterJson = {
   signature: Hex
 }
 
-/** A number as JSON can carry it: a JSON number, or a decimal or 0x-prefixed hex string. */
-export type JsonNumberInput = number | string
+/**
+ * A number as an API may carry it: a JSON number, a decimal or 0x-prefixed hex
+ * string, or a bigint.
+ */
+export type JsonNumberInput = number | string | bigint
 
-/** What `orderFromJson` reads: like the JSON form, but any number may be a JSON number or a string. */
+/**
+ * What `orderFromJson` reads. Every field is checked at runtime, so the types
+ * take plain strings (as an API response has them) rather than `Address` and
+ * `Hex`, and any number may be a JSON number, a string or a bigint.
+ */
 export type OfferItemJsonInput = {
   itemType: ItemType | JsonNumberInput
-  token: Address
+  token: string
   identifierOrCriteria: JsonNumberInput
   startAmount: JsonNumberInput
   endAmount: JsonNumberInput
 }
 
 export type ConsiderationItemJsonInput = OfferItemJsonInput & {
-  recipient: Address
+  recipient: string
 }
 
 export type OrderComponentsJsonInput = {
-  offerer: Address
-  zone: Address
+  offerer: string
+  zone: string
   offer: OfferItemJsonInput[]
   consideration: ConsiderationItemJsonInput[]
   orderType: OrderType | JsonNumberInput
   startTime: JsonNumberInput
   endTime: JsonNumberInput
-  zoneHash: Hex
+  zoneHash: string
   salt: JsonNumberInput
-  conduitKey: Hex
+  conduitKey: string
   totalOriginalConsiderationItems: JsonNumberInput
   counter: JsonNumberInput
 }
 
 export type OrderWithCounterJsonInput = {
   parameters: OrderComponentsJsonInput
-  signature: Hex
+  signature: string
 }
 
 export type BasicErc721Item = {

@@ -107,6 +107,29 @@ describe("orderToJson and orderFromJson", () => {
     )
   })
 
+  it("takes plain strings and bigints, as an API client may hold them", () => {
+    const json = orderToJson(order)
+    const plain: {
+      parameters: Record<string, unknown> & { offerer: string }
+      signature: string
+    } = {
+      signature: String(json.signature),
+      parameters: {
+        ...json.parameters,
+        offerer: String(json.parameters.offerer),
+        salt: order.parameters.salt,
+        counter: order.parameters.counter,
+      },
+    }
+    expect(orderFromJson(plain as never)).to.deep.equal(order)
+    expect(() =>
+      orderFromJson({
+        ...json,
+        parameters: { ...json.parameters, salt: -1n },
+      }),
+    ).to.throw(SeaportError)
+  })
+
   it("rejects malformed values instead of coercing them", () => {
     const json = orderToJson(order)
     const withParameters = (parameters: Record<string, unknown>) => ({
