@@ -4,7 +4,6 @@ export { Seaport } from "./seaport"
 export * from "./types"
 export { getApprovalDedupKey } from "./utils/approval"
 export { generateCriteriaResolvers } from "./utils/criteria"
-export { getBulkOrderTree } from "./utils/eip712/bulk-orders"
 export { getAdvancedOrderNumeratorDenominator } from "./utils/fulfill"
 export { getOrderHash } from "./utils/hash"
 export {

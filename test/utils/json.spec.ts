@@ -1,6 +1,7 @@
 import { expect } from "chai"
 import { maxUint256, zeroAddress, zeroHash } from "viem"
 import { ItemType, OrderType } from "../../src/constants"
+import { SeaportError } from "../../src/errors"
 import type { OrderWithCounter } from "../../src/types"
 import { getOrderHash } from "../../src/utils/hash"
 import {
@@ -103,6 +104,53 @@ describe("orderToJson and orderFromJson", () => {
     )
     expect(orderComponentsToJson(order.parameters)).to.deep.equal(
       json.parameters,
+    )
+  })
+
+  it("rejects malformed values instead of coercing them", () => {
+    const json = orderToJson(order)
+    const withParameters = (parameters: Record<string, unknown>) => ({
+      ...json,
+      parameters: { ...json.parameters, ...parameters },
+    })
+    const cases: [string, unknown][] = [
+      ["salt", ""],
+      ["salt", " "],
+      // biome-ignore lint/correctness/noPrecisionLoss: the unsafe JSON number is the input under test
+      ["salt", 12345678901234567890123],
+      ["salt", "1.5"],
+      ["salt", "-1"],
+      ["startTime", (2n ** 256n).toString()],
+      ["orderType", 5],
+      ["orderType", null],
+      ["zoneHash", "0x"],
+      ["zoneHash", `0x${"0".repeat(63)}`],
+      ["conduitKey", `0x${"a".repeat(63)}`],
+      ["conduitKey", "0x1234"],
+      ["offerer", "0x123"],
+    ]
+    for (const [field, value] of cases) {
+      expect(
+        () => orderFromJson(withParameters({ [field]: value }) as never),
+        `${field} = ${JSON.stringify(value)}`,
+      )
+        .to.throw(SeaportError)
+        .with.property("code", "INVALID_ORDER_JSON")
+    }
+    expect(() =>
+      orderFromJson({
+        ...json,
+        parameters: {
+          ...json.parameters,
+          offer: [{ ...json.parameters.offer[0], itemType: 6 }],
+        },
+      }),
+    ).to.throw(SeaportError)
+    expect(() =>
+      orderFromJson({ ...json, signature: "nothex" as `0x${string}` }),
+    ).to.throw(SeaportError)
+    expect(() => orderFromJson({ ...json, signature: "0x123" })).to.throw(
+      SeaportError,
     )
   })
 })

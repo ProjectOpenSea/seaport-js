@@ -94,6 +94,7 @@ import {
   totalItemsAmount,
 } from "./utils/order"
 import {
+  assertSameChain,
   type Clients,
   executeAllActions,
   executeApprovals,
@@ -289,7 +290,9 @@ export class Seaport {
    * @param input.startTime The start time of the order. Defaults to the current unix time.
    * @param input.endTime The end time of the order. Defaults to "never end".
    *                      It is HIGHLY recommended to pass in an explicit end time
-   * @param input.offer The items you are willing to offer. This is a condensed version of the Seaport struct OfferItem for convenience
+   * @param input.offer The items you are willing to offer. This is a condensed version of the Seaport struct OfferItem for convenience.
+   *                    An NFT item with `identifiers: []` matches any token in the collection (a collection offer), so
+   *                    check that a filtered list of identifiers is not empty before passing it.
    * @param input.consideration The items that will go to their respective recipients upon receiving your offer.
    * @param input.counter The counter from which to create the order with. Automatically fetched from the contract if not provided
    * @param input.allowPartialFills Whether to allow the order to be partially filled
@@ -803,6 +806,7 @@ export class Seaport {
     { account }: { account?: AccountOption } = {},
   ): Promise<Hex> {
     const walletClient = this._requireWalletClient()
+    await assertSameChain(this.clients)
     const typedData = await this._getOrderTypedData(orderComponents)
 
     const signature = await walletClient.signTypedData({
@@ -827,6 +831,7 @@ export class Seaport {
   ): Promise<OrderWithCounter[]> {
     assertBulkOrderCount(orderComponents.length)
     const walletClient = this._requireWalletClient()
+    await assertSameChain(this.clients)
     const { tree, typedData } =
       await this._getBulkOrderTypedData(orderComponents)
 

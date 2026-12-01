@@ -51,13 +51,13 @@
     "format:check": "biome format .",
     "lint": "concurrently \"npm run check-types\" \"npm run typecheck:examples\" \"biome check .\"",
     "lint:fix": "biome check --write .",
-    "postinstall": "husky || exit 0",
-    "prepare": "npm run build",
+    "prepare": "husky || exit 0",
     "pretest": "npm run build:test-contracts",
     "test": "mocha",
     "typecheck:examples": "tsc -p examples/tsconfig.json",
     "build:test-contracts": "node scripts/build-test-contracts.mjs",
-    "check:package": "node scripts/check-package.mjs"
+    "check:package": "node scripts/check-package.mjs",
+    "prepack": "npm run build"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",

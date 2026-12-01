@@ -4,6 +4,9 @@ export const SEAPORT_CONTRACT_NAME = "Seaport"
 
 export const SEAPORT_CONTRACT_VERSION_V1_6 = "1.6"
 
+/** Pair with `CROSS_CHAIN_SEAPORT_V1_5_ADDRESS` as `seaportVersion`. */
+export const SEAPORT_CONTRACT_VERSION_V1_5 = "1.5"
+
 export const CROSS_CHAIN_SEAPORT_V1_6_ADDRESS: Address =
   "0x0000000000000068F116a894984e2DB1123eB395"
 
@@ -89,12 +92,12 @@ export type NftItemType =
   | ItemType.ERC1155_WITH_CRITERIA
 
 export enum BasicOrderRouteType {
-  ETH_TO_ERC721,
-  ETH_TO_ERC1155,
-  ERC20_TO_ERC721,
-  ERC20_TO_ERC1155,
-  ERC721_TO_ERC20,
-  ERC1155_TO_ERC20,
+  ETH_TO_ERC721 = 0,
+  ETH_TO_ERC1155 = 1,
+  ERC20_TO_ERC721 = 2,
+  ERC20_TO_ERC1155 = 3,
+  ERC721_TO_ERC20 = 4,
+  ERC1155_TO_ERC20 = 5,
 }
 
 export const MAX_INT = maxUint256

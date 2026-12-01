@@ -330,6 +330,15 @@ describe("shouldUseBasicFulfill", () => {
     expect(shouldUseBasicFulfill(listing.parameters, 0n)).to.equal(true)
   })
 
+  it("keeps a contract order off the basic path, whose basicOrderType only fits types 0 to 3", () => {
+    expect(
+      shouldUseBasicFulfill(
+        { ...listing.parameters, orderType: OrderType.CONTRACT },
+        0n,
+      ),
+    ).to.equal(false)
+  })
+
   it("still uses basic fulfill when a tip shares the order's currency", () => {
     expect(
       shouldUseBasicFulfill(listing.parameters, 0n, [nativeItem(5n)]),

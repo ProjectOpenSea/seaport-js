@@ -94,6 +94,8 @@ const receipt = await seaport.publicClient.waitForTransactionReceipt({ hash })
 
 Both take optional `{ confirmations, timeout }` for the approval receipts.
 
+`executeAllActions` sends the approvals and the fulfillment without asking again, for whatever the order says. When an order comes from an API or another party, show its offer, consideration and recipients to the user (or check them in code) before calling it. `orderFromJson` checks that an order is well-formed, not that its terms are what you expect.
+
 To create an order the offerer approves onchain instead of by signature, as a smart contract wallet may have to, run `executeApprovals()` and pass the create action's `orderComponents` to `validate()`. Neither asks the wallet for a signature.
 
 Each transaction action has `transactionMethods` with `transact()` (send, resolves to the hash), `simulate()`, `estimateGas()` and `buildTransaction()`. A Seaport revert is thrown as viem's `ContractFunctionExecutionError`, whose `ContractFunctionRevertedError` cause names the Seaport error. When one of the library's own checks fails first (an unknown conduit, a missing balance, an order already filled), it throws a `SeaportError` with a `code` to branch on.
