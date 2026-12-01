@@ -13,7 +13,6 @@ npm test                         # forge build, then mocha against a fresh anvil
 npm run coverage                 # c8 over the suite
 npm run lint                     # tsc (src, test, examples) and biome
 npm run lint:fix                 # biome autofix
-cd bench && npm install && npm run bench  # benchmarks against 5.0.0 and 6.0.1; see bench/README.md
 ```
 
 ## Layout

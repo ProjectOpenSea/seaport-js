@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Vendored from https://github.com/mds1/multicall3 (pragma relaxed to compile with this repo's solc). The test suite and benchmarks place its runtime code at the canonical Multicall3 address.
+// Vendored from https://github.com/mds1/multicall3 (pragma relaxed to compile with this repo's solc). The test suite places its runtime code at the canonical Multicall3 address.
 pragma solidity ^0.8.12;
 
 /// @title Multicall3

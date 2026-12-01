@@ -107,7 +107,7 @@ Each transaction action has `transactionMethods` with `transact()` (send, resolv
 
 ### Performance
 
-Each `createOrder`, `createBulkOrders`, `fulfillOrder` and `fulfillOrders` call reads the chain in one request, however many orders and items it covers. [`bench/`](bench/README.md) compares this release with 5.0.0 and 6.0.1 on time, CPU, memory, requests and bundle size.
+Each `createOrder`, `createBulkOrders`, `fulfillOrder` and `fulfillOrders` call reads the chain in one request, however many orders and items it covers.
 
 ## Examples
 
