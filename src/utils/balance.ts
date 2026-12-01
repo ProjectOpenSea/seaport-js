@@ -1,17 +1,18 @@
 import { type Address, isAddressEqual } from "viem"
 import { erc20Abi, erc721Abi, erc1155Abi } from "../abi/erc"
 import { ItemType } from "../constants"
-import type { InputCriteria, Item, SeaportConfig } from "../types"
+import type { InputCriteria, Item } from "../types"
 import { isErc20Item, isErc721Item, isErc1155Item } from "./item"
+import type { Reader } from "./reads"
 
 export const balanceOf = async (
   owner: Address,
   item: Item,
-  publicClient: SeaportConfig["publicClient"],
+  reader: Reader,
   criteria?: InputCriteria,
 ): Promise<bigint> => {
   const ownsToken = async (tokenId: bigint) => {
-    const ownerOf = await publicClient.readContract({
+    const ownerOf = await reader.readContract({
       address: item.token,
       abi: erc721Abi,
       functionName: "ownerOf",
@@ -24,7 +25,7 @@ export const balanceOf = async (
     if (item.itemType === ItemType.ERC721_WITH_CRITERIA) {
       return criteria
         ? ownsToken(criteria.identifier)
-        : publicClient.readContract({
+        : reader.readContract({
             address: item.token,
             abi: erc721Abi,
             functionName: "balanceOf",
@@ -45,7 +46,7 @@ export const balanceOf = async (
         : item.endAmount
     }
 
-    return publicClient.readContract({
+    return reader.readContract({
       address: item.token,
       abi: erc1155Abi,
       functionName: "balanceOf",
@@ -54,7 +55,7 @@ export const balanceOf = async (
   }
 
   if (isErc20Item(item.itemType)) {
-    return publicClient.readContract({
+    return reader.readContract({
       address: item.token,
       abi: erc20Abi,
       functionName: "balanceOf",
@@ -62,5 +63,5 @@ export const balanceOf = async (
     })
   }
 
-  return publicClient.getBalance({ address: owner })
+  return reader.getBalance({ address: owner })
 }

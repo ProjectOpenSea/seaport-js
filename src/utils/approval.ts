@@ -6,22 +6,48 @@ import type {
   ApprovalAction,
   InputCriteria,
   Item,
-  SeaportConfig,
 } from "../types"
 import type { InsufficientApprovals } from "./balanceAndApprovalCheck"
 import { isErc721Item, isErc1155Item } from "./item"
+import type { Reader } from "./reads"
 import { type Clients, getTransactionMethods } from "./usecase"
 
 export const approvedItemAmount = async (
   owner: Address,
   item: Item,
   operator: Address,
-  publicClient: SeaportConfig["publicClient"],
+  reader: Reader,
   criteria?: InputCriteria,
 ) => {
   if (isErc721Item(item.itemType) || isErc1155Item(item.itemType)) {
+    // exactApproval approves an ERC721 one token at a time, so the token can be
+    // approved for the operator while the collection is not.
+    const identifier =
+      item.itemType === ItemType.ERC721_WITH_CRITERIA
+        ? criteria?.identifier
+        : item.identifierOrCriteria
+    // When reads are batched, started with isApprovedForAll so both go out in
+    // the same Multicall3 call. Unbatched, that would be an extra request for
+    // every collection already approved for all, so it waits (see below).
+    // Its result, or its failure, only matters when the collection is not
+    // approved.
+    const readApproved = () =>
+      isErc721Item(item.itemType) && identifier !== undefined
+        ? reader
+            .readContract({
+              address: item.token,
+              abi: erc721Abi,
+              functionName: "getApproved",
+              args: [identifier],
+            })
+            .then(
+              address => ({ address }),
+              (error: unknown) => ({ error }),
+            )
+        : undefined
+    const earlyApproved = reader.batched ? readApproved() : undefined
     // isApprovedForAll is the same for both ERC721 and ERC1155
-    const isApprovedForAll = await publicClient.readContract({
+    const isApprovedForAll = await reader.readContract({
       address: item.token,
       abi: erc721Abi,
       functionName: "isApprovedForAll",
@@ -31,28 +57,20 @@ export const approvedItemAmount = async (
     if (isApprovedForAll) {
       return MAX_INT
     }
-
-    // exactApproval approves an ERC721 one token at a time, so the token can be
-    // approved for the operator while the collection is not.
-    const identifier =
-      item.itemType === ItemType.ERC721_WITH_CRITERIA
-        ? criteria?.identifier
-        : item.identifierOrCriteria
-    if (!isErc721Item(item.itemType) || identifier === undefined) {
+    const approved = earlyApproved ?? readApproved()
+    if (!approved) {
       return 0n
     }
 
-    const approved = await publicClient.readContract({
-      address: item.token,
-      abi: erc721Abi,
-      functionName: "getApproved",
-      args: [identifier],
-    })
-    return isAddressEqual(approved, operator) ? 1n : 0n
+    const result = await approved
+    if ("error" in result) {
+      throw result.error
+    }
+    return isAddressEqual(result.address, operator) ? 1n : 0n
   }
 
   if (item.itemType === ItemType.ERC20) {
-    return publicClient.readContract({
+    return reader.readContract({
       address: item.token,
       abi: erc20Abi,
       functionName: "allowance",

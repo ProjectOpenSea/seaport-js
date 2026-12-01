@@ -36,6 +36,8 @@ export type TestChain = {
   ) => Promise<Address>
 }
 
+export const MULTICALL3_ADDRESS = "0xcA11bde05977b3631167028862bE2a173976CA11"
+
 let cached: Promise<TestChain> | undefined
 
 const connect = async (): Promise<TestChain> => {
@@ -81,6 +83,9 @@ const connect = async (): Promise<TestChain> => {
     name: "anvil",
     nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
     rpcUrls: { default: { http: [url] } },
+    // setup.ts puts Multicall3 at its canonical address, as on every chain in
+    // viem/chains, so the library batches its reads the way it does there.
+    contracts: { multicall3: { address: MULTICALL3_ADDRESS } },
   })
 
   const publicClient = createPublicClient({

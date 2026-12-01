@@ -1,12 +1,7 @@
 import type { Address } from "viem"
 import type { ItemType } from "../constants"
 import { SeaportError } from "../errors"
-import type {
-  InputCriteria,
-  Item,
-  OrderParameters,
-  SeaportConfig,
-} from "../types"
+import type { InputCriteria, Item, OrderParameters } from "../types"
 import { approvedItemAmount } from "./approval"
 import { balanceOf } from "./balance"
 import { getItemToCriteriaMap } from "./criteria"
@@ -15,6 +10,7 @@ import {
   isErc20Item,
   type TimeBasedItemParams,
 } from "./item"
+import type { Reader } from "./reads"
 
 export type BalancesAndApprovals = {
   token: Address
@@ -73,25 +69,24 @@ export const getBalancesAndApprovals = async ({
   items,
   criterias,
   operator,
-  publicClient,
+  reader,
 }: {
   owner: Address
   items: Item[]
   criterias: InputCriteria[]
   operator: Address
-  publicClient: SeaportConfig["publicClient"]
+  reader: Reader
 }): Promise<BalancesAndApprovals> => {
   const itemToCriteria = getItemToCriteriaMap(items, criterias)
 
   return Promise.all(
     items.map(async item => {
       const criteria = itemToCriteria.get(item)
-      // Read together so a client that batches into multicall can send both in
-      // one call. approvedItemAmount answers MAX_INT for the native token,
-      // which needs no approval.
+      // Read together so the reader sends both in one call. approvedItemAmount
+      // answers MAX_INT for the native token, which needs no approval.
       const [approvedAmount, balance] = await Promise.all([
-        approvedItemAmount(owner, item, operator, publicClient, criteria),
-        balanceOf(owner, item, publicClient, criteria),
+        approvedItemAmount(owner, item, operator, reader, criteria),
+        balanceOf(owner, item, reader, criteria),
       ])
 
       return {

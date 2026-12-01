@@ -63,7 +63,7 @@ const seaport = new Seaport({
 })
 ```
 
-The public client does every read: balances, approvals, counters, order status, simulations and gas estimates. The wallet client signs orders and sends transactions; without one, you can still build, hash and check orders. Methods that sign or send act as the wallet client's account unless you pass `account` (an address or a viem `Account`).
+The public client does every read: balances, approvals, counters, order status, simulations and gas estimates. When its `chain` has a Multicall3 address (most chains in `viem/chains` have one), each create or fulfill call sends its contract reads as one Multicall3 call; otherwise they go out in parallel. To also batch the remaining JSON-RPC calls (the native balance, the block, the chain id), create the transport with `http(url, { batch: true })`. The wallet client signs orders and sends transactions; without one, you can still build, hash and check orders. Methods that sign or send act as the wallet client's account unless you pass `account` (an address or a viem `Account`).
 
 To connect through a browser wallet, see [Examples](#examples). The public methods and their parameters are documented in [`src/seaport.ts`](src/seaport.ts).
 

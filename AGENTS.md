@@ -31,6 +31,7 @@ npm run lint:fix                 # biome autofix
 - A check the library runs itself throws `SeaportError` with a code from `src/errors.ts`; add a code rather than throwing a plain `Error`. Contract reverts are left as viem's `ContractFunctionExecutionError`.
 - Order hashes and signatures must stay byte-identical to what Seaport verifies. `getOrderHash` is `hashStruct` over `EIP_712_ORDER_TYPE`; typed-data messages go through `toTypedOrderComponents` so the wallet sees only the declared fields. `test/utils/merkletree.spec.ts` and `test/utils/bulk-order-tree.spec.ts` pin roots and proofs: a change to those values is a bug, not a fixture update.
 - `transact()` estimates gas before sending unless `gas` is overridden, so a call that would revert throws with the decoded error instead of being mined.
+- `createOrder`, `createBulkOrders`, `fulfillOrder` and `fulfillOrders` read through one `batchReads(publicClient)` (`src/utils/reads.ts`) per call, which sends the contract reads started in the same tick as one Multicall3 call. Start independent reads together (`Promise.all`) rather than awaiting one before the next; `test/request-count.spec.ts` pins the requests each operation makes.
 
 ## Tests
 

@@ -102,12 +102,13 @@ export const executeAllActions = async <
  * check before a send or a signature (balances, approvals, order status, gas,
  * the EIP-712 domain's chain id) reads the public client, so a wallet on
  * another chain would send or sign for a chain nothing was checked on.
+ * Returns the public client's chain id, read with the wallet's.
  */
 export const assertSameChain = async ({
   publicClient,
   walletClient,
-}: Clients) => {
-  if (!walletClient) return
+}: Clients): Promise<number | undefined> => {
+  if (!walletClient) return undefined
   const [walletChainId, publicChainId] = await Promise.all([
     walletClient.getChainId(),
     publicClient.getChainId(),
@@ -118,6 +119,7 @@ export const assertSameChain = async ({
       `The walletClient is on chain ${walletChainId} but the publicClient is on chain ${publicChainId}. Use clients for the same chain, or switch the wallet's chain.`,
     )
   }
+  return publicChainId
 }
 
 /** The four byte tag a domain adds to calldata: the first four bytes of its keccak256. */

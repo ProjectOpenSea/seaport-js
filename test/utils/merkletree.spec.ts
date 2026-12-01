@@ -1,5 +1,5 @@
 import { expect } from "chai"
-import { zeroHash } from "viem"
+import { concat, type Hex, keccak256, numberToHex, zeroHash } from "viem"
 import { MerkleTree } from "../../src/utils/merkletree"
 import { withoutGlobalBuffer } from "./without-global-buffer"
 
@@ -79,5 +79,67 @@ describe("criteria MerkleTree", () => {
       "0xe08ec2af2cfc251225e1968fd6ca21e4044f129bffa95bac3503be8bdb30a367",
       "0xbef008cc1c3168b77620ea11b970aafc3ee4fcd8598bd65dd2eee43862d9c6ac",
     ])
+  })
+
+  it("matches a layer-by-layer reference on random trees", () => {
+    // An independent layer-by-layer reference. Duplicates, values sharing
+    // their first leaf bytes, and odd layer sizes are where an
+    // implementation is most likely to differ from it.
+    const leaf = (id: bigint) => keccak256(numberToHex(id, { size: 32 }))
+    const reference = (ids: bigint[]) => {
+      const layers: Hex[][] = [
+        ids
+          .map(leaf)
+          .sort((a, b) =>
+            BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0,
+          ),
+      ]
+      while (layers[layers.length - 1].length > 1) {
+        const layer = layers[layers.length - 1]
+        const next: Hex[] = []
+        for (let i = 0; i < layer.length; i += 2) {
+          next.push(
+            i + 1 < layer.length
+              ? keccak256(
+                  BigInt(layer[i]) <= BigInt(layer[i + 1])
+                    ? concat([layer[i], layer[i + 1]])
+                    : concat([layer[i + 1], layer[i]]),
+                )
+              : layer[i],
+          )
+        }
+        layers.push(next)
+      }
+      const proof = (id: bigint) => {
+        let index = layers[0].lastIndexOf(leaf(id))
+        const out: Hex[] = []
+        for (const layer of layers.slice(0, -1)) {
+          const sibling = index ^ 1
+          if (sibling < layer.length) out.push(layer[sibling])
+          index >>= 1
+        }
+        return out
+      }
+      return { root: layers[layers.length - 1][0] ?? zeroHash, proof }
+    }
+
+    let seed = 7
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31
+      return seed
+    }
+    for (let round = 0; round < 60; round++) {
+      const ids = Array.from({ length: 1 + (random() % 70) }, () =>
+        random() % 3 === 0
+          ? BigInt(random() % 8)
+          : BigInt(random()) * BigInt(random()) * BigInt(random()),
+      )
+      const tree = new MerkleTree(ids)
+      const expected = reference(ids)
+      expect(tree.getRoot()).to.eq(expected.root)
+      for (const id of ids) {
+        expect(tree.getProof(id)).to.deep.eq(expected.proof(id))
+      }
+    }
   })
 })
