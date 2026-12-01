@@ -6,31 +6,35 @@ import type {
   ApprovalAction,
   InputCriteria,
   Item,
-  SeaportConfig,
 } from "../types"
 import type { InsufficientApprovals } from "./balanceAndApprovalCheck"
 import { isErc721Item, isErc1155Item } from "./item"
+import { type Reads, unwrap } from "./reads"
 import { type Clients, getTransactionMethods } from "./usecase"
 
-export const approvedItemAmount = async (
+/**
+ * Queues the reads of how much of `item` `operator` may move for `owner` on
+ * `reads`, synchronously, so they go out with the rest of the batch on the
+ * next `reads.flush()`. An ERC721's `getApproved` is read alongside
+ * `isApprovedForAll` rather than after it, so the check needs no second round
+ * trip; its result is ignored (and a revert, such as for a burned token, never
+ * surfaces) when the collection is approved.
+ */
+export const queueApprovedItemAmount = (
   owner: Address,
   item: Item,
   operator: Address,
-  publicClient: SeaportConfig["publicClient"],
+  reads: Reads,
   criteria?: InputCriteria,
-) => {
+): Promise<bigint> => {
   if (isErc721Item(item.itemType) || isErc1155Item(item.itemType)) {
     // isApprovedForAll is the same for both ERC721 and ERC1155
-    const isApprovedForAll = await publicClient.readContract({
+    const isApprovedForAll = reads.contract({
       address: item.token,
       abi: erc721Abi,
       functionName: "isApprovedForAll",
       args: [owner, operator],
     })
-    // Setting to the max int to consolidate types and simplify
-    if (isApprovedForAll) {
-      return MAX_INT
-    }
 
     // exactApproval approves an ERC721 one token at a time, so the token can be
     // approved for the operator while the collection is not.
@@ -38,30 +42,43 @@ export const approvedItemAmount = async (
       item.itemType === ItemType.ERC721_WITH_CRITERIA
         ? criteria?.identifier
         : item.identifierOrCriteria
-    if (!isErc721Item(item.itemType) || identifier === undefined) {
-      return 0n
-    }
+    const approved =
+      isErc721Item(item.itemType) && identifier !== undefined
+        ? reads.contract({
+            address: item.token,
+            abi: erc721Abi,
+            functionName: "getApproved",
+            args: [identifier],
+          })
+        : undefined
 
-    const approved = await publicClient.readContract({
-      address: item.token,
-      abi: erc721Abi,
-      functionName: "getApproved",
-      args: [identifier],
-    })
-    return isAddressEqual(approved, operator) ? 1n : 0n
+    return Promise.all([isApprovedForAll, approved]).then(
+      ([isApprovedForAll, approved]) => {
+        // Setting to the max int to consolidate types and simplify
+        if (unwrap(isApprovedForAll)) {
+          return MAX_INT
+        }
+        if (!approved) {
+          return 0n
+        }
+        return isAddressEqual(unwrap(approved), operator) ? 1n : 0n
+      },
+    )
   }
 
   if (item.itemType === ItemType.ERC20) {
-    return publicClient.readContract({
-      address: item.token,
-      abi: erc20Abi,
-      functionName: "allowance",
-      args: [owner, operator],
-    })
+    return reads
+      .contract({
+        address: item.token,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [owner, operator],
+      })
+      .then(unwrap)
   }
 
   // We don't need to check approvals for native tokens
-  return MAX_INT
+  return Promise.resolve(MAX_INT)
 }
 
 export const getApprovalDedupKey = (

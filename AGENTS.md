@@ -13,6 +13,7 @@ npm test                         # forge build, then mocha against a fresh anvil
 npm run coverage                 # c8 over the suite
 npm run lint                     # tsc (src, test, examples) and biome
 npm run lint:fix                 # biome autofix
+cd bench && npm install && npm run bench  # benchmarks against 5.0.0 and 6.0.1; see bench/README.md
 ```
 
 ## Layout
@@ -29,8 +30,9 @@ npm run lint:fix                 # biome autofix
 - viem is the only runtime dependency (a peer, `^2.24.0`). Do not add ethers or any other runtime dependency. If a change needs a newer viem API, raise the peer range; CI's `minimum-versions` job runs the suite on Node 22 (the oldest supported LTS) with the lowest viem the range allows.
 - Amounts, identifiers, times, salts and counters are `bigint`; addresses are `Address`, byte strings `Hex`. No numeric strings in the API. Compare addresses with `isAddressEqual`, not `===`.
 - A check the library runs itself throws `SeaportError` with a code from `src/errors.ts`; add a code rather than throwing a plain `Error`. Contract reverts are left as viem's `ContractFunctionExecutionError`.
-- Order hashes and signatures must stay byte-identical to what Seaport verifies. `getOrderHash` is `hashStruct` over `EIP_712_ORDER_TYPE`; typed-data messages go through `toTypedOrderComponents` so the wallet sees only the declared fields. `test/utils/merkletree.spec.ts` and `test/utils/bulk-order-tree.spec.ts` pin roots and proofs: a change to those values is a bug, not a fixture update.
-- `transact()` estimates gas before sending unless `gas` is overridden, so a call that would revert throws with the decoded error instead of being mined.
+- Order hashes and signatures must stay byte-identical to what Seaport verifies. `getOrderHash` and the bulk order hash are computed from precomputed type hashes, equal to `hashStruct` over `EIP_712_ORDER_TYPE` (`test/utils/hash.spec.ts` checks this); typed-data messages go through `toTypedOrderComponents` so the wallet sees only the declared fields. `test/utils/merkletree.spec.ts` and `test/utils/bulk-order-tree.spec.ts` pin roots and proofs: a change to those values is a bug, not a fixture update.
+- `transact()` estimates gas before sending unless `gas` is overridden, so a call that would revert throws with the decoded error instead of being mined. A local account skips the separate estimate: viem fills its gas before signing and throws the same error there.
+- An operation queues its reads on a `Reads` (`src/utils/reads.ts`) before awaiting any of them, and sends them as one Multicall3 call. A new read in a create or fulfill path goes through the operation's `Reads`, not `publicClient`; `test/request-count.spec.ts` pins one request per operation.
 
 ## Tests
 

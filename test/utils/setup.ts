@@ -9,6 +9,7 @@ import { Seaport } from "../../src/seaport"
 import {
   ConduitController,
   DomainRegistry,
+  Multicall3,
   Seaport as SeaportArtifact,
   TestERC20,
   TestERC20USDC,
@@ -16,7 +17,7 @@ import {
   TestERC1155,
   TestERC1271Wallet,
 } from "./artifacts"
-import { getTestChain, type TestChain } from "./chain"
+import { getTestChain, MULTICALL3_ADDRESS, type TestChain } from "./chain"
 
 /**
  * Pulls the chain's clock forward to wall-clock time.
@@ -83,7 +84,19 @@ type Deployment = {
 let deployment: Deployment | undefined
 let snapshotId: `0x${string}` | undefined
 
-const deployAll = async ({ deploy }: TestChain): Promise<Deployment> => {
+const deployAll = async ({
+  deploy,
+  publicClient,
+  testClient,
+}: TestChain): Promise<Deployment> => {
+  // Multicall3 has no constructor or storage, so its runtime code works at
+  // any address.
+  await testClient.setCode({
+    address: MULTICALL3_ADDRESS,
+    bytecode: (await publicClient.getCode({
+      address: await deploy(Multicall3),
+    })) as `0x${string}`,
+  })
   const conduitController = await deploy(ConduitController)
   return {
     seaportAddress: await deploy(SeaportArtifact, [conduitController]),

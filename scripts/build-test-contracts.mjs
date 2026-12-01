@@ -18,6 +18,7 @@ const CONTRACTS = [
   "TestERC1271TwoOwnerWallet",
   "TestERC1271WrappedWallet",
   "TestExtraDataZone",
+  "Multicall3",
 ]
 
 execFileSync("forge", ["build", "--quiet"], { stdio: "inherit" })

@@ -5,7 +5,7 @@ import {
   getTypesForEIP712Domain,
   type Hex,
   HttpRequestError,
-  hashTypedData,
+  hashDomain,
   isAddressEqual,
   LimitExceededRpcError,
   parseSignature,
@@ -79,7 +79,11 @@ import {
   shouldUseBasicFulfill,
   validateAndSanitizeFromOrderStatus,
 } from "./utils/fulfill"
-import { getOrderHash, toTypedOrderComponents } from "./utils/hash"
+import {
+  getOrderHash,
+  getTypedDataDigest,
+  toTypedOrderComponents,
+} from "./utils/hash"
 import {
   getSummedTokenAndIdentifierAmounts,
   isCurrencyItem,
@@ -93,12 +97,14 @@ import {
   mapInputItemToOfferItem,
   totalItemsAmount,
 } from "./utils/order"
+import { type ReadResult, type Reads, unwrap, withReads } from "./utils/reads"
 import {
   assertSameChain,
   type Clients,
   executeAllActions,
   executeApprovals,
   getTransactionMethods,
+  isLocalAccount,
 } from "./utils/usecase"
 
 /** The Seaport errors that mean an order's signature no longer holds. */
@@ -153,6 +159,15 @@ const assertBulkOrderCount = (count: number) => {
 
 const accountAddress = (account: AccountOption): Address =>
   typeof account === "string" ? account : account.address
+
+/**
+ * The chain id a batch read, or undefined when that read failed, so the
+ * signature or transaction asks for it again instead of failing the operation.
+ */
+const readChainId = async (read: Promise<ReadResult<number>>) => {
+  const result = await read
+  return result.status === "success" ? result.result : undefined
+}
 
 export class Seaport {
   readonly publicClient: SeaportConfig["publicClient"]
@@ -313,8 +328,26 @@ export class Seaport {
     const signer = this._getAccount(account)
     const offererAddress = offerer ?? accountAddress(signer)
 
-    const { orderComponents: builtComponents, approvalActions } =
-      await this._formatOrder(signer, offererAddress, exactApproval, input)
+    // Approval actions read the chain id the order's checks ran on, which is
+    // known once the reads below are sent.
+    const clients: Clients = { ...this.clients }
+    const {
+      orderComponents: builtComponents,
+      approvalActions,
+      publicChainId,
+    } = await withReads(this.publicClient, async reads => {
+      const chainId = reads.chainId()
+      const formatted = await this._formatOrder(
+        signer,
+        offererAddress,
+        exactApproval,
+        input,
+        reads,
+        { clients },
+      )
+      return { ...formatted, publicChainId: await readChainId(chainId) }
+    })
+    clients.publicChainId = publicChainId
 
     // Frozen because this same object is both exposed on the action and signed
     // below; see freezeOrderComponents.
@@ -327,9 +360,11 @@ export class Seaport {
         return this._getMessageToSign(orderComponents)
       },
       createOrder: async () => {
-        const signature = await this.signOrder(orderComponents, {
-          account: signer,
-        })
+        const signature = await this._signOrder(
+          orderComponents,
+          signer,
+          publicChainId,
+        )
 
         return {
           parameters: orderComponents,
@@ -373,13 +408,7 @@ export class Seaport {
     // Same as createOrder: the offerer differs from the signer when a contract
     // wallet's owner signs on its behalf.
     const offererAddress = offerer ?? accountAddress(signer)
-    // Only read the counter when an input leaves it out.
-    const offererCounter = createOrderInput.every(
-      ({ counter }) => counter !== undefined,
-    )
-      ? undefined
-      : await this.getCounter(offererAddress)
-
+    const clients: Clients = { ...this.clients }
     const allOrderComponents: OrderComponents[] = []
 
     // An ERC20 allowance is shared by every order in the batch that spends
@@ -395,19 +424,32 @@ export class Seaport {
       }
     >()
 
-    // Built concurrently; the batch's approval actions are computed below from
-    // the summed offers, so the per-order ones are not built at all.
-    const formattedOrders = await Promise.all(
-      createOrderInput.map(input =>
-        this._formatOrder(
-          signer,
-          offererAddress,
-          exactApproval,
-          { ...input, counter: input.counter ?? offererCounter },
-          { buildApprovalActions: false },
-        ),
-      ),
+    // Every order's reads go out together, and reads they share (the
+    // offerer's counter, a collection's approval) are read once. The batch's
+    // approval actions are computed below from the summed offers, so the
+    // per-order ones are not built at all.
+    const { formattedOrders, publicChainId } = await withReads(
+      this.publicClient,
+      async reads => {
+        const chainId = reads.chainId()
+        const formattedOrders = await Promise.all(
+          createOrderInput.map(input =>
+            this._formatOrder(
+              signer,
+              offererAddress,
+              exactApproval,
+              input,
+              reads,
+              {
+                buildApprovalActions: false,
+              },
+            ),
+          ),
+        )
+        return { formattedOrders, publicChainId: await readChainId(chainId) }
+      },
     )
+    clients.publicChainId = publicChainId
 
     for (const {
       orderComponents,
@@ -466,7 +508,7 @@ export class Seaport {
         return true
       }),
       exactApproval,
-      this.clients,
+      clients,
       signer,
     )
 
@@ -481,7 +523,7 @@ export class Seaport {
         return this._getBulkMessageToSign(allOrderComponents)
       },
       createBulkOrders: async () => {
-        return this.signBulkOrder(allOrderComponents, { account: signer })
+        return this._signBulkOrder(allOrderComponents, signer, publicChainId)
       },
     } as const
 
@@ -499,7 +541,9 @@ export class Seaport {
   }
 
   /**
-   * Formats an order for creation.
+   * Formats an order for creation. Queues its reads (the counter, and the
+   * offerer's balances and approvals) on `reads` before awaiting anything, so
+   * they go out with the operation's other reads when the caller flushes.
    */
   private async _formatOrder(
     signer: AccountOption,
@@ -520,7 +564,11 @@ export class Seaport {
       domain,
       salt,
     }: CreateOrderInput,
-    { buildApprovalActions = true }: { buildApprovalActions?: boolean } = {},
+    reads: Reads,
+    {
+      buildApprovalActions = true,
+      clients = this.clients,
+    }: { buildApprovalActions?: boolean; clients?: Clients } = {},
   ) {
     const offerItems = offer.map(mapInputItemToOfferItem)
     const considerationItems = [
@@ -578,6 +626,24 @@ export class Seaport {
         : []),
     ]
 
+    // Only the balance and approval checks need the conduit's address. Seaport
+    // resolves the conduit from its key onchain, so with the checks off an
+    // order can use a conduit this instance has no mapping for.
+    const operator = this.config.balanceAndApprovalChecksOnOrderCreation
+      ? this._getConduit(conduitKey)
+      : undefined
+    const queuedCounter =
+      counter ?? this._queueCounter(reads, offerer).then(unwrap)
+    const queuedBalancesAndApprovals = operator
+      ? getBalancesAndApprovals({
+          owner: offerer,
+          items: offerItems,
+          criterias: [],
+          reads,
+          operator,
+        })
+      : undefined
+
     const orderComponents: OrderComponents = {
       offerer,
       zone,
@@ -592,25 +658,14 @@ export class Seaport {
       ),
       salt: salt ?? generateRandomSalt(domain),
       conduitKey,
-      counter: counter ?? (await this.getCounter(offerer)),
+      counter: await queuedCounter,
     }
 
     let balancesAndApprovals: BalancesAndApprovals = []
     const approvalActions: ApprovalAction[] = []
-    // Only the balance and approval checks need the conduit's address. Seaport
-    // resolves the conduit from its key onchain, so with the checks off an
-    // order can use a conduit this instance has no mapping for.
-    let operator: Address | undefined
 
-    if (this.config.balanceAndApprovalChecksOnOrderCreation) {
-      operator = this._getConduit(conduitKey)
-      balancesAndApprovals = await getBalancesAndApprovals({
-        owner: offerer,
-        items: offerItems,
-        criterias: [],
-        publicClient: this.publicClient,
-        operator,
-      })
+    if (operator && queuedBalancesAndApprovals) {
+      balancesAndApprovals = await queuedBalancesAndApprovals
 
       const insufficientApprovals = validateOfferBalancesAndApprovals({
         offer: offerItems,
@@ -639,7 +694,7 @@ export class Seaport {
           ...getApprovalActions(
             insufficientApprovals,
             exactApproval,
-            this.clients,
+            clients,
             signer,
           ),
         )
@@ -805,18 +860,44 @@ export class Seaport {
     orderComponents: OrderComponents,
     { account }: { account?: AccountOption } = {},
   ): Promise<Hex> {
+    this._requireWalletClient()
+    return this._signOrder(orderComponents, this._getAccount(account))
+  }
+
+  /**
+   * Signs as `account`. `publicChainId` is the public client's chain id when
+   * the caller already read it with the order's other reads.
+   */
+  private async _signOrder(
+    orderComponents: OrderComponents,
+    account: AccountOption,
+    publicChainId?: number,
+  ): Promise<Hex> {
     const walletClient = this._requireWalletClient()
-    await assertSameChain(this.clients)
-    const typedData = await this._getOrderTypedData(orderComponents)
+    const domain = await this._getSigningDomain(account, publicChainId)
+    const digest = getTypedDataDigest(
+      this._getDomainSeparator(domain),
+      getOrderHash(orderComponents),
+    )
+    const offerers = [orderComponents.offerer]
+
+    const signer = this._getDigestSigner(account)
+    if (signer) {
+      return this._compactOwnSignature(
+        await signer.sign({ hash: digest }),
+        signer.address,
+        offerers,
+      )
+    }
 
     const signature = await walletClient.signTypedData({
-      account: this._getAccount(account),
-      ...typedData,
+      account,
+      domain,
+      types: EIP_712_ORDER_TYPE,
+      primaryType: "OrderComponents",
+      message: toTypedOrderComponents(orderComponents),
     })
-
-    return this._compactOffererSignature(signature, hashTypedData(typedData), [
-      orderComponents.offerer,
-    ])
+    return this._compactOffererSignature(signature, digest, offerers)
   }
 
   /**
@@ -830,19 +911,43 @@ export class Seaport {
     { account }: { account?: AccountOption } = {},
   ): Promise<OrderWithCounter[]> {
     assertBulkOrderCount(orderComponents.length)
-    const walletClient = this._requireWalletClient()
-    await assertSameChain(this.clients)
-    const { tree, typedData } =
-      await this._getBulkOrderTypedData(orderComponents)
+    this._requireWalletClient()
+    return this._signBulkOrder(orderComponents, this._getAccount(account))
+  }
 
-    const signature = await this._compactOffererSignature(
-      await walletClient.signTypedData({
-        account: this._getAccount(account),
-        ...(typedData as any),
-      }),
-      hashTypedData(typedData as any),
-      orderComponents.map(({ offerer }) => offerer),
+  /** Signs as `account`; see _signOrder. */
+  private async _signBulkOrder(
+    orderComponents: readonly OrderComponents[],
+    account: AccountOption,
+    publicChainId?: number,
+  ): Promise<OrderWithCounter[]> {
+    const walletClient = this._requireWalletClient()
+    const domain = await this._getSigningDomain(account, publicChainId)
+    const tree = getBulkOrderTree(orderComponents.map(toTypedOrderComponents))
+    const digest = getTypedDataDigest(
+      this._getDomainSeparator(domain),
+      tree.getBulkOrderHash(),
     )
+    const offerers = orderComponents.map(({ offerer }) => offerer)
+
+    const signer = this._getDigestSigner(account)
+    const signature = signer
+      ? this._compactOwnSignature(
+          await signer.sign({ hash: digest }),
+          signer.address,
+          offerers,
+        )
+      : await this._compactOffererSignature(
+          await walletClient.signTypedData({
+            account,
+            domain,
+            types: tree.types,
+            primaryType: "BulkOrder",
+            message: { tree: tree.getDataToSign() },
+          } as any),
+          digest,
+          offerers,
+        )
 
     // Seaport reads a bulk order signature as 64 or 65 bytes followed by the
     // proof. At any other length it checks the whole value against the single
@@ -860,6 +965,73 @@ export class Seaport {
       parameters,
       signature: tree.getEncodedProofAndSignature(i, signature),
     }))
+  }
+
+  /**
+   * The EIP-712 domain to sign over, after checking the wallet is on the
+   * public client's chain.
+   */
+  private async _getSigningDomain(
+    account: AccountOption,
+    publicChainId?: number,
+  ) {
+    const chainId = await assertSameChain(
+      { ...this.clients, publicChainId },
+      account,
+    )
+    return {
+      name: SEAPORT_CONTRACT_NAME,
+      version: this.config.seaportVersion,
+      chainId,
+      verifyingContract: this.seaportAddress,
+    }
+  }
+
+  private readonly domainSeparators = new Map<number, Hex>()
+
+  private _getDomainSeparator(
+    domain: Awaited<ReturnType<Seaport["_getSigningDomain"]>>,
+  ): Hex {
+    let separator = this.domainSeparators.get(domain.chainId)
+    if (!separator) {
+      separator = hashDomain({
+        domain,
+        types: { EIP712Domain: getTypesForEIP712Domain({ domain }) },
+      } as Parameters<typeof hashDomain>[0])
+      this.domainSeparators.set(domain.chainId, separator)
+    }
+    return separator
+  }
+
+  /**
+   * An account whose key is in process (a private key or mnemonic account),
+   * which can sign the EIP-712 digest directly. viem's signTypedData would
+   * hash the typed data again to get the same digest. Other accounts, such as
+   * custom ones wrapping a smart wallet, sign the typed data.
+   */
+  private _getDigestSigner(account: AccountOption) {
+    return isLocalAccount(account) &&
+      (account.source === "privateKey" || account.source === "hd") &&
+      account.sign
+      ? (account as typeof account & { sign: NonNullable<typeof account.sign> })
+      : undefined
+  }
+
+  /**
+   * _compactOffererSignature for a signature the library made itself with
+   * `signer`'s key: it is an ECDSA signature from `signer`, so it needs no
+   * recovery to know whose it is.
+   */
+  private _compactOwnSignature(
+    signature: Hex,
+    signer: Address,
+    offerers: Address[],
+  ): Hex {
+    return offerers.every(offerer => isAddressEqual(offerer, signer))
+      ? serializeCompactSignature(
+          signatureToCompactSignature(parseSignature(signature)),
+        )
+      : signature
   }
 
   /**
@@ -986,6 +1158,29 @@ export class Seaport {
     return { isValidated, isCancelled, totalFilled, totalSize }
   }
 
+  private _queueOrderStatus(reads: Reads, orderHash: Hex) {
+    return reads
+      .contract({
+        address: this.seaportAddress,
+        abi: seaportAbi,
+        functionName: "getOrderStatus",
+        args: [orderHash],
+      })
+      .then(read => {
+        const [isValidated, isCancelled, totalFilled, totalSize] = unwrap(read)
+        return { isValidated, isCancelled, totalFilled, totalSize }
+      })
+  }
+
+  private _queueCounter(reads: Reads, offerer: Address) {
+    return reads.contract({
+      address: this.seaportAddress,
+      abi: seaportAbi,
+      functionName: "getCounter",
+      args: [offerer],
+    })
+  }
+
   /**
    * Gets the counter of a given offerer
    * @param offerer the offerer to get the counter of
@@ -1003,15 +1198,24 @@ export class Seaport {
   /**
    * A counter increment leaves the old hash's status untouched. Check the
    * current hash and let Seaport evaluate signatures, including ERC-1271.
+   *
+   * The order's status and the offerer's counter are queued on `reads`; only
+   * an order signed under an old counter needs further reads.
    */
   private async _getOrderStatusForFulfiller(
     order: OrderWithCounter,
     fulfillerAddress: Address,
+    reads: Reads,
   ): Promise<OrderStatus> {
     const orderParameters = order.parameters
+    const queuedStatus = this._queueOrderStatus(
+      reads,
+      this.getOrderHash(orderParameters),
+    )
+    const queuedCounter = this._queueCounter(reads, orderParameters.offerer)
     const [orderStatus, counter] = await Promise.all([
-      this.getOrderStatus(this.getOrderHash(orderParameters)),
-      this.getCounter(orderParameters.offerer),
+      queuedStatus,
+      queuedCounter.then(unwrap),
     ])
 
     if (orderParameters.counter === counter) {
@@ -1123,32 +1327,36 @@ export class Seaport {
     const [
       offererBalancesAndApprovals,
       fulfillerBalancesAndApprovals,
-      currentBlock,
+      currentBlockTimestamp,
       orderStatus,
-    ] = await Promise.all([
-      getBalancesAndApprovals({
-        owner: offerer,
-        items: offer,
-        criterias: offerCriteria,
-        publicClient: this.publicClient,
-        operator: offererOperator,
-      }),
-      // Get fulfiller balances and approvals of all items in the set, as offer items
-      // may be received by the fulfiller for standard fulfills.
-      // Tips are paid by the fulfiller too, and the balance and approval checks
-      // sum them in alongside the order's consideration, so they have to be
-      // covered here as well. A tip in a token the order does not already carry
-      // would otherwise have no entry to look up.
-      getBalancesAndApprovals({
-        owner: fulfillerAddress,
-        items: [...offer, ...consideration, ...tipConsiderationItems],
-        criterias: [...offerCriteria, ...considerationCriteria],
-        publicClient: this.publicClient,
-        operator: fulfillerOperator,
-      }),
-      this.publicClient.getBlock({ blockTag: "latest" }),
-      this._getOrderStatusForFulfiller(order, fulfillerAddress),
-    ])
+      publicChainId,
+    ] = await withReads(this.publicClient, reads =>
+      Promise.all([
+        getBalancesAndApprovals({
+          owner: offerer,
+          items: offer,
+          criterias: offerCriteria,
+          reads,
+          operator: offererOperator,
+        }),
+        // Get fulfiller balances and approvals of all items in the set, as offer items
+        // may be received by the fulfiller for standard fulfills.
+        // Tips are paid by the fulfiller too, and the balance and approval checks
+        // sum them in alongside the order's consideration, so they have to be
+        // covered here as well. A tip in a token the order does not already carry
+        // would otherwise have no entry to look up.
+        getBalancesAndApprovals({
+          owner: fulfillerAddress,
+          items: [...offer, ...consideration, ...tipConsiderationItems],
+          criterias: [...offerCriteria, ...considerationCriteria],
+          reads,
+          operator: fulfillerOperator,
+        }),
+        reads.timestamp().then(unwrap),
+        this._getOrderStatusForFulfiller(order, fulfillerAddress, reads),
+        readChainId(reads.chainId()),
+      ]),
+    )
 
     scaleOrderStatusToMaxUnits(order, orderStatus)
 
@@ -1162,7 +1370,7 @@ export class Seaport {
     const timeBasedItemParams = {
       startTime: sanitizedOrder.parameters.startTime,
       endTime: sanitizedOrder.parameters.endTime,
-      currentBlockTimestamp: currentBlock.timestamp,
+      currentBlockTimestamp,
       ascendingAmountTimestampBuffer:
         this.config.ascendingAmountFulfillmentBuffer,
     }
@@ -1173,7 +1381,7 @@ export class Seaport {
     )
 
     const target = {
-      clients: this.clients,
+      clients: { ...this.clients, publicChainId },
       account: fulfiller,
       seaportAddress: this.seaportAddress,
     }
@@ -1312,44 +1520,48 @@ export class Seaport {
     const [
       offerersBalancesAndApprovals,
       fulfillerBalancesAndApprovals,
-      currentBlock,
+      currentBlockTimestamp,
       orderStatuses,
-    ] = await Promise.all([
-      Promise.all(
-        fulfillOrderDetails.map(({ order, offerCriteria = [] }, i) =>
-          getBalancesAndApprovals({
-            owner: order.parameters.offerer,
-            items: order.parameters.offer,
-            criterias: offerCriteria,
-            operator: allOffererOperators[i],
-            publicClient: this.publicClient,
-          }),
+      publicChainId,
+    ] = await withReads(this.publicClient, reads =>
+      Promise.all([
+        Promise.all(
+          fulfillOrderDetails.map(({ order, offerCriteria = [] }, i) =>
+            getBalancesAndApprovals({
+              owner: order.parameters.offerer,
+              items: order.parameters.offer,
+              criterias: offerCriteria,
+              operator: allOffererOperators[i],
+              reads,
+            }),
+          ),
         ),
-      ),
-      // Get fulfiller balances and approvals of all items in the set, as offer items
-      // may be received by the fulfiller for standard fulfills.
-      // Tips are paid by the fulfiller too, and the balance and approval checks
-      // sum them in alongside each order's consideration, so they have to be
-      // covered here as well. A tip in a token the orders do not already carry
-      // would otherwise have no entry to look up.
-      getBalancesAndApprovals({
-        owner: fulfillerAddress,
-        items: [
-          ...allOfferItems,
-          ...allConsiderationItems,
-          ...allTipItems.flat(),
-        ],
-        criterias: [...allOfferCriteria, ...allConsiderationCriteria],
-        operator: fulfillerOperator,
-        publicClient: this.publicClient,
-      }),
-      this.publicClient.getBlock({ blockTag: "latest" }),
-      Promise.all(
-        fulfillOrderDetails.map(({ order }) =>
-          this._getOrderStatusForFulfiller(order, fulfillerAddress),
+        // Get fulfiller balances and approvals of all items in the set, as offer items
+        // may be received by the fulfiller for standard fulfills.
+        // Tips are paid by the fulfiller too, and the balance and approval checks
+        // sum them in alongside each order's consideration, so they have to be
+        // covered here as well. A tip in a token the orders do not already carry
+        // would otherwise have no entry to look up.
+        getBalancesAndApprovals({
+          owner: fulfillerAddress,
+          items: [
+            ...allOfferItems,
+            ...allConsiderationItems,
+            ...allTipItems.flat(),
+          ],
+          criterias: [...allOfferCriteria, ...allConsiderationCriteria],
+          operator: fulfillerOperator,
+          reads,
+        }),
+        reads.timestamp().then(unwrap),
+        Promise.all(
+          fulfillOrderDetails.map(({ order }) =>
+            this._getOrderStatusForFulfiller(order, fulfillerAddress, reads),
+          ),
         ),
-      ),
-    ])
+        readChainId(reads.chainId()),
+      ]),
+    )
 
     const ordersMetadata: FulfillOrdersMetadata = fulfillOrderDetails.map(
       (orderDetails, index) => ({
@@ -1370,12 +1582,12 @@ export class Seaport {
     )
 
     return fulfillAvailableOrders({
-      clients: this.clients,
+      clients: { ...this.clients, publicChainId },
       account: fulfiller,
       seaportAddress: this.seaportAddress,
       ordersMetadata,
       fulfillerBalancesAndApprovals,
-      currentBlockTimestamp: currentBlock.timestamp,
+      currentBlockTimestamp,
       ascendingAmountTimestampBuffer:
         this.config.ascendingAmountFulfillmentBuffer,
       fulfillerOperator,

@@ -1,20 +1,16 @@
 import type { Address } from "viem"
 import type { ItemType } from "../constants"
 import { SeaportError } from "../errors"
-import type {
-  InputCriteria,
-  Item,
-  OrderParameters,
-  SeaportConfig,
-} from "../types"
-import { approvedItemAmount } from "./approval"
-import { balanceOf } from "./balance"
+import type { InputCriteria, Item, OrderParameters } from "../types"
+import { queueApprovedItemAmount } from "./approval"
+import { queueBalanceOf } from "./balance"
 import { getItemToCriteriaMap } from "./criteria"
 import {
   getSummedTokenAndIdentifierAmounts,
   isErc20Item,
   type TimeBasedItemParams,
 } from "./item"
+import type { Reads } from "./reads"
 
 export type BalancesAndApprovals = {
   token: Address
@@ -68,37 +64,46 @@ const findBalanceAndApproval = (
   return balanceAndApproval
 }
 
-export const getBalancesAndApprovals = async ({
+/**
+ * Queues the reads of `owner`'s balance of each item and `operator`'s approval
+ * to move it on `reads`, synchronously; the result resolves once the batch is
+ * flushed.
+ */
+export const getBalancesAndApprovals = ({
   owner,
   items,
   criterias,
   operator,
-  publicClient,
+  reads,
 }: {
   owner: Address
   items: Item[]
   criterias: InputCriteria[]
   operator: Address
-  publicClient: SeaportConfig["publicClient"]
+  reads: Reads
 }): Promise<BalancesAndApprovals> => {
   const itemToCriteria = getItemToCriteriaMap(items, criterias)
 
   return Promise.all(
     items.map(async item => {
       const criteria = itemToCriteria.get(item)
-      // Read together so a client that batches into multicall can send both in
-      // one call. approvedItemAmount answers MAX_INT for the native token,
-      // which needs no approval.
-      const [approvedAmount, balance] = await Promise.all([
-        approvedItemAmount(owner, item, operator, publicClient, criteria),
-        balanceOf(owner, item, publicClient, criteria),
-      ])
+      // Both are queued before either is awaited, so they go out in the same
+      // batch. approvedItemAmount answers MAX_INT for the native token, which
+      // needs no approval.
+      const approvedAmount = queueApprovedItemAmount(
+        owner,
+        item,
+        operator,
+        reads,
+        criteria,
+      )
+      const balance = queueBalanceOf(owner, item, reads, criteria)
 
       return {
         token: item.token,
         identifierOrCriteria: criteria?.identifier ?? item.identifierOrCriteria,
-        balance,
-        approvedAmount,
+        balance: await balance,
+        approvedAmount: await approvedAmount,
         itemType: item.itemType,
       }
     }),

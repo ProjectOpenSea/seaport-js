@@ -1,11 +1,14 @@
 import {
+  bytesToHex,
   concat,
   encodeAbiParameters,
   type Hex,
   hashStruct,
+  hexToBytes,
   keccak256,
   toHex,
 } from "viem"
+import { getBulkOrderHash, getOrderHash } from "../hash"
 import { type EIP712TypeDefinitions, getDefaultValue } from "./defaults"
 import { chunk, fillArray } from "./utils"
 
@@ -28,25 +31,18 @@ const encodeProof = (key: number, proof: Hex[], signature: Hex): Hex =>
   ])
 
 /**
- * The layers of a complete binary tree over `leaves`, bottom up. Bulk order
- * leaves are padded to a power of two before this runs, and pairs are hashed in
- * position order (not sorted), which is how Seaport rebuilds the root from a
- * bulk order signature.
+ * The merkle tree of a bulk order: a complete binary tree of `2 ** depth`
+ * leaves, each the EIP-712 struct hash of one element, padded with the hash of
+ * the empty element. Pairs are hashed in position order (not sorted), which is
+ * how Seaport rebuilds the root from a bulk order signature.
+ *
+ * Every node lives in one flat byte array, level by level from the leaves up,
+ * so building the tree is a single pass of in-place hashing and a proof is one
+ * sibling read per level.
  */
-const buildLayers = (leaves: Hex[]): Hex[][] => {
-  const layers = [leaves]
-  while (layers[layers.length - 1].length > 1) {
-    layers.push(
-      chunk(layers[layers.length - 1], 2).map(([left, right]) =>
-        keccak256(concat([left, right])),
-      ),
-    )
-  }
-  return layers
-}
-
 export class Eip712MerkleTree<BaseType extends Record<string, any> = any> {
-  private readonly layers: Hex[][]
+  /** All levels, leaves first, 32 bytes per node. */
+  private readonly nodes: Uint8Array
   readonly defaultNode: BaseType
   readonly defaultLeaf: Hex
 
@@ -60,24 +56,24 @@ export class Eip712MerkleTree<BaseType extends Record<string, any> = any> {
   }
 
   /** Returns the array of leaf nodes in the tree, padded to the complete size with default hashes. */
-  getCompleteLeaves() {
-    const leaves = this.elements.map(element => this.hashLeaf(element))
-    return fillArray(leaves, this.completedSize, this.defaultLeaf)
+  getCompleteLeaves(): Hex[] {
+    return Array.from({ length: this.completedSize }, (_, i) => this.node(i))
   }
 
   get root(): Hex {
-    return this.layers[this.layers.length - 1][0]
+    return this.node(2 * this.completedSize - 2)
   }
 
   getProof(i: number) {
-    const leaf = this.layers[0][i]
     const proof: Hex[] = []
+    let levelStart = 0
     let index = i
-    for (const layer of this.layers.slice(0, -1)) {
-      proof.push(layer[index ^ 1])
+    for (let width = this.completedSize; width > 1; width >>= 1) {
+      proof.push(this.node(levelStart + (index ^ 1)))
+      levelStart += width
       index >>= 1
     }
-    return { leaf, proof, root: this.root }
+    return { leaf: this.node(i), proof, root: this.root }
   }
 
   getEncodedProofAndSignature(i: number, signature: Hex) {
@@ -93,12 +89,23 @@ export class Eip712MerkleTree<BaseType extends Record<string, any> = any> {
     return layer
   }
 
+  /** The EIP-712 struct hash of the `BulkOrder` this tree signs. */
+  getBulkOrderHash(): Hex {
+    return getBulkOrderHash(this.depth, this.root)
+  }
+
+  private node(index: number): Hex {
+    return bytesToHex(this.nodes.subarray(index * 32, index * 32 + 32))
+  }
+
   private hashLeaf(element: BaseType): Hex {
-    return hashStruct({
-      data: element,
-      primaryType: this.leafType,
-      types: this.types as any,
-    })
+    return this.leafType === "OrderComponents"
+      ? getOrderHash(element as any)
+      : hashStruct({
+          data: element,
+          primaryType: this.leafType,
+          types: this.types as any,
+        })
   }
 
   constructor(
@@ -108,8 +115,31 @@ export class Eip712MerkleTree<BaseType extends Record<string, any> = any> {
     public readonly elements: BaseType[],
     public readonly depth: number,
   ) {
+    const size = 2 ** depth
+    const nodes = new Uint8Array((2 * size - 1) * 32)
+    for (let i = 0; i < elements.length; i++) {
+      nodes.set(hexToBytes(this.hashLeaf(elements[i])), i * 32)
+    }
+    // Every padding leaf is the same hash, so it is computed once and copied.
     this.defaultNode = getDefaultValue(types, leafType)
     this.defaultLeaf = this.hashLeaf(this.defaultNode)
-    this.layers = buildLayers(this.getCompleteLeaves())
+    const defaultLeaf = hexToBytes(this.defaultLeaf)
+    for (let i = elements.length; i < size; i++) {
+      nodes.set(defaultLeaf, i * 32)
+    }
+
+    let levelStart = 0
+    for (let width = size; width > 1; width >>= 1) {
+      const next = levelStart + width
+      for (let i = 0; i < width; i += 2) {
+        const left = (levelStart + i) * 32
+        nodes.set(
+          keccak256(nodes.subarray(left, left + 64), "bytes"),
+          (next + (i >> 1)) * 32,
+        )
+      }
+      levelStart = next
+    }
+    this.nodes = nodes
   }
 }

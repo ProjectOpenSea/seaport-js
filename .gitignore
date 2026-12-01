@@ -13,3 +13,6 @@ out
 .vscode
 .DS_Store
 .idea/
+
+# Benchmark output
+/bench/results.json

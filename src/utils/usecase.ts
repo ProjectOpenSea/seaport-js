@@ -27,7 +27,23 @@ import type {
   TransactionOverrides,
 } from "../types"
 
-export type Clients = Pick<SeaportConfig, "publicClient" | "walletClient">
+export type Clients = Pick<SeaportConfig, "publicClient" | "walletClient"> & {
+  /**
+   * The public client's chain id, when the operation already read it with its
+   * other reads: the chain its balance, approval and order checks ran on.
+   */
+  publicChainId?: number
+}
+
+/**
+ * Whether `account` is a viem local account, which signs in process. viem
+ * signs its transactions for the wallet client's `chain`, so that chain is the
+ * one the transaction is for, whatever the wallet's transport is connected to.
+ */
+export const isLocalAccount = (
+  account: AccountOption | undefined,
+): account is Extract<AccountOption, { type: "local" }> =>
+  typeof account === "object" && account.type === "local"
 
 /**
  * Sends every approval transaction in a use case and waits for its receipt,
@@ -102,22 +118,29 @@ export const executeAllActions = async <
  * check before a send or a signature (balances, approvals, order status, gas,
  * the EIP-712 domain's chain id) reads the public client, so a wallet on
  * another chain would send or sign for a chain nothing was checked on.
+ *
+ * Resolves to the public client's chain id. For a local account with a
+ * configured chain, and a public chain id the operation already read, this
+ * makes no request.
  */
-export const assertSameChain = async ({
-  publicClient,
-  walletClient,
-}: Clients) => {
-  if (!walletClient) return
-  const [walletChainId, publicChainId] = await Promise.all([
-    walletClient.getChainId(),
-    publicClient.getChainId(),
+export const assertSameChain = async (
+  { publicClient, walletClient, publicChainId }: Clients,
+  account: AccountOption | undefined,
+): Promise<number> => {
+  const [walletChainId, publicId] = await Promise.all([
+    walletClient &&
+      (isLocalAccount(account) && walletClient.chain
+        ? walletClient.chain.id
+        : walletClient.getChainId()),
+    publicChainId ?? publicClient.getChainId(),
   ])
-  if (walletChainId !== publicChainId) {
+  if (walletChainId !== undefined && walletChainId !== publicId) {
     throw new SeaportError(
       "CHAIN_MISMATCH",
-      `The walletClient is on chain ${walletChainId} but the publicClient is on chain ${publicChainId}. Use clients for the same chain, or switch the wallet's chain.`,
+      `The walletClient is on chain ${walletChainId} but the publicClient is on chain ${publicId}. Use clients for the same chain, or switch the wallet's chain.`,
     )
   }
+  return publicId
 }
 
 /** The four byte tag a domain adds to calldata: the first four bytes of its keccak256. */
@@ -270,24 +293,27 @@ export const getTransactionMethods = <
           "No account to send from. Pass `account`, or create the walletClient with an account.",
         )
       }
-      await assertSameChain(clients)
+      await assertSameChain(clients, sender)
       const merged = merge(overrides)
       const { to, data, value } = buildTransaction(merged)
       try {
         // Estimate first, as ethers did. A JSON-RPC account sends
         // eth_sendTransaction as is, and a node that fills in the gas itself
         // mines a transaction that reverts instead of rejecting it, charging
-        // gas and losing the decoded error. A local account estimates inside
-        // viem, but the estimate is cheap and keeps both paths the same.
+        // gas and losing the decoded error. A local account needs no separate
+        // estimate: viem fills in its gas before signing, and a call that
+        // would revert throws there with the revert data.
         const gas =
           merged.gas ??
-          (await publicClient.estimateGas({
-            account: sender,
-            to,
-            data,
-            value,
-            ...feeFields(merged),
-          }))
+          (isLocalAccount(sender)
+            ? undefined
+            : await publicClient.estimateGas({
+                account: sender,
+                to,
+                data,
+                value,
+                ...feeFields(merged),
+              }))
         return await walletClient.sendTransaction({
           account: sender,
           chain: walletClient.chain ?? null,
