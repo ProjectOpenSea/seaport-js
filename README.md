@@ -63,7 +63,7 @@ const seaport = new Seaport({
 })
 ```
 
-The public client does every read: balances, approvals, counters, order status, simulations and gas estimates. Give it a `chain` with a Multicall3 deployment (every chain in `viem/chains` has one) and each operation sends all of its reads as a single request; without one, the reads go out in parallel as separate requests. The wallet client signs orders and sends transactions; without one, you can still build, hash and check orders. Methods that sign or send act as the wallet client's account unless you pass `account` (an address or a viem `Account`).
+The public client does every read: balances, approvals, counters, order status, simulations and gas estimates. When its `chain` has a Multicall3 address (most chains in `viem/chains` have one), each create or fulfill call sends its contract reads as one Multicall3 call; otherwise they go out in parallel. To also batch the remaining JSON-RPC calls (the native balance, the block, the chain id), create the transport with `http(url, { batch: true })`. The wallet client signs orders and sends transactions; without one, you can still build, hash and check orders. Methods that sign or send act as the wallet client's account unless you pass `account` (an address or a viem `Account`).
 
 To connect through a browser wallet, see [Examples](#examples). The public methods and their parameters are documented in [`src/seaport.ts`](src/seaport.ts).
 
@@ -104,10 +104,6 @@ Each transaction action has `transactionMethods` with `transact()` (send, resolv
 
 - `@opensea/seaport-js` has `Seaport`, the types, the constants (`ItemType`, `OrderType`, Seaport and conduit addresses, `EIP_712_ORDER_TYPE`) and helpers such as `getOrderHash`, `getMaximumSizeForOrder`, `generateRandomSalt`, `MerkleTree`, `orderToJson` and `orderFromJson`, and `SeaportError`.
 - `@opensea/seaport-js/abi` has `seaportAbi`, `conduitControllerAbi`, `conduitAbi`, `domainRegistryAbi`, `erc20Abi`, `erc721Abi` and `erc1155Abi`, typed `as const` for use with viem.
-
-### Performance
-
-Each `createOrder`, `createBulkOrders`, `fulfillOrder` and `fulfillOrders` call reads the chain in one request, however many orders and items it covers.
 
 ## Examples
 

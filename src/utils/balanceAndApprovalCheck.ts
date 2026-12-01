@@ -2,15 +2,15 @@ import type { Address } from "viem"
 import type { ItemType } from "../constants"
 import { SeaportError } from "../errors"
 import type { InputCriteria, Item, OrderParameters } from "../types"
-import { queueApprovedItemAmount } from "./approval"
-import { queueBalanceOf } from "./balance"
+import { approvedItemAmount } from "./approval"
+import { balanceOf } from "./balance"
 import { getItemToCriteriaMap } from "./criteria"
 import {
   getSummedTokenAndIdentifierAmounts,
   isErc20Item,
   type TimeBasedItemParams,
 } from "./item"
-import type { Reads } from "./reads"
+import type { Reader } from "./reads"
 
 export type BalancesAndApprovals = {
   token: Address
@@ -64,46 +64,36 @@ const findBalanceAndApproval = (
   return balanceAndApproval
 }
 
-/**
- * Queues the reads of `owner`'s balance of each item and `operator`'s approval
- * to move it on `reads`, synchronously; the result resolves once the batch is
- * flushed.
- */
-export const getBalancesAndApprovals = ({
+export const getBalancesAndApprovals = async ({
   owner,
   items,
   criterias,
   operator,
-  reads,
+  reader,
 }: {
   owner: Address
   items: Item[]
   criterias: InputCriteria[]
   operator: Address
-  reads: Reads
+  reader: Reader
 }): Promise<BalancesAndApprovals> => {
   const itemToCriteria = getItemToCriteriaMap(items, criterias)
 
   return Promise.all(
     items.map(async item => {
       const criteria = itemToCriteria.get(item)
-      // Both are queued before either is awaited, so they go out in the same
-      // batch. approvedItemAmount answers MAX_INT for the native token, which
-      // needs no approval.
-      const approvedAmount = queueApprovedItemAmount(
-        owner,
-        item,
-        operator,
-        reads,
-        criteria,
-      )
-      const balance = queueBalanceOf(owner, item, reads, criteria)
+      // Read together so the reader sends both in one call. approvedItemAmount
+      // answers MAX_INT for the native token, which needs no approval.
+      const [approvedAmount, balance] = await Promise.all([
+        approvedItemAmount(owner, item, operator, reader, criteria),
+        balanceOf(owner, item, reader, criteria),
+      ])
 
       return {
         token: item.token,
         identifierOrCriteria: criteria?.identifier ?? item.identifierOrCriteria,
-        balance: await balance,
-        approvedAmount: await approvedAmount,
+        balance,
+        approvedAmount,
         itemType: item.itemType,
       }
     }),

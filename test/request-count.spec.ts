@@ -1,6 +1,7 @@
 import { expect } from "chai"
 import {
   type Address,
+  ContractFunctionExecutionError,
   createPublicClient,
   createWalletClient,
   type Hex,
@@ -8,16 +9,19 @@ import {
   parseEther,
 } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
-import { ItemType } from "../src/constants"
+import { erc721Abi } from "../src/abi/erc"
+import { ItemType, MAX_INT } from "../src/constants"
 import { Seaport } from "../src/seaport"
 import type { CreateOrderInput } from "../src/types"
+import { approvedItemAmount } from "../src/utils/approval"
+import { batchReads } from "../src/utils/reads"
 import { describeWithFixture } from "./utils/setup"
 
 /**
- * Each operation reads everything it needs in one request, and a private key
- * account signs and sends without asking the node for anything it already
- * read. These pin the requests each operation makes, and fulfill the orders
- * signed this way so Seaport itself checks the signatures.
+ * Each operation sends its contract reads as one Multicall3 call, alongside the
+ * native balance and block it needs, and signing reads the chain id once from
+ * each client. These pin the requests each operation makes, and fulfill the
+ * orders signed this way so Seaport itself checks the signatures.
  */
 describeWithFixture(
   "Each operation reads the chain in one request",
@@ -80,32 +84,32 @@ describeWithFixture(
       )
     })
 
+    // The fulfiller pays in the native token, so a fulfillment also reads its
+    // balance and the latest block, concurrently with the eth_call.
+    const fulfillReads = ["eth_call", "eth_getBalance", "eth_getBlockByNumber"]
+
     it("creates and signs an order with one eth_call", async () => {
       const seaport = countingSeaport(offererKey)
 
-      const order = await (
-        await seaport.createOrder(listing(offerer, 1n))
-      ).executeAllActions()
+      const { executeAllActions: create } = await seaport.createOrder(
+        listing(offerer, 1n),
+      )
       expect(methods).to.deep.equal(["eth_call"])
+
+      methods = []
+      const order = await create()
+      // The wallet's and the node's chain ids, once each: the second feeds
+      // the EIP-712 domain.
+      expect(methods).to.deep.equal(["eth_chainId", "eth_chainId"])
 
       methods = []
       const fulfillerSeaport = countingSeaport(fulfillerKey)
       const { executeAllActions } = await fulfillerSeaport.fulfillOrder({
         order,
       })
+      expect([...methods].sort()).to.deep.equal(fulfillReads)
+
       const hash = await executeAllActions()
-      // One eth_call for the checks. Sending then works out the gas once: viem
-      // does it while preparing the transaction (eth_fillTransaction, or
-      // eth_estimateGas on older viem), and the library adds no estimate or
-      // chain id request of its own.
-      expect(methods[0]).to.equal("eth_call")
-      expect(methods.filter(m => m === "eth_call")).to.have.length(1)
-      expect(
-        methods.filter(
-          m => m === "eth_estimateGas" || m === "eth_fillTransaction",
-        ),
-      ).to.have.length(1)
-      expect(methods).to.not.include("eth_chainId")
       await fixture.publicClient.waitForTransactionReceipt({ hash })
       expect(await fixture.testErc721.read.ownerOf([1n])).to.equal(fulfiller)
     })
@@ -113,14 +117,16 @@ describeWithFixture(
     it("creates and signs a bulk listing with one eth_call", async () => {
       const seaport = countingSeaport(offererKey)
 
-      const orders = await (
-        await seaport.createBulkOrders([
-          listing(offerer, 1n),
-          listing(offerer, 2n),
-          listing(offerer, 3n),
-        ])
-      ).executeAllActions()
+      const { executeAllActions: create } = await seaport.createBulkOrders([
+        listing(offerer, 1n),
+        listing(offerer, 2n),
+        listing(offerer, 3n),
+      ])
       expect(methods).to.deep.equal(["eth_call"])
+
+      methods = []
+      const orders = await create()
+      expect(methods).to.deep.equal(["eth_chainId", "eth_chainId"])
 
       methods = []
       const { executeAllActions } = await countingSeaport(
@@ -128,7 +134,7 @@ describeWithFixture(
       ).fulfillOrders({
         fulfillOrderDetails: orders.map(order => ({ order })),
       })
-      expect(methods).to.deep.equal(["eth_call"])
+      expect([...methods].sort()).to.deep.equal(fulfillReads)
 
       await fixture.publicClient.waitForTransactionReceipt({
         hash: await executeAllActions(),
@@ -140,7 +146,7 @@ describeWithFixture(
       }
     })
 
-    it("reads each value once without Multicall3, all in parallel", async () => {
+    it("reads in parallel without Multicall3", async () => {
       const order = await (
         await countingSeaport(offererKey).createOrder(listing(offerer, 4n))
       ).executeAllActions()
@@ -151,14 +157,11 @@ describeWithFixture(
         false,
       ).fulfillOrder({ order })
 
-      // Balances, approvals, the order status and counter as eth_calls, with
-      // the native balance, block time and chain id alongside them.
-      expect([...new Set(methods)].sort()).to.deep.equal([
-        "eth_call",
-        "eth_chainId",
-        "eth_getBalance",
-        "eth_getBlockByNumber",
-      ])
+      // Balances, approvals, the order status and counter as separate
+      // eth_calls, with the native balance and block alongside them.
+      expect([...new Set(methods)].sort()).to.deep.equal(fulfillReads)
+      expect(methods.filter(m => m === "eth_call").length).to.be.greaterThan(1)
+      expect(methods.filter(m => m !== "eth_call")).to.have.length(2)
       await fixture.publicClient.waitForTransactionReceipt({
         hash: await executeAllActions(),
       })
@@ -180,6 +183,76 @@ describeWithFixture(
         fulfill.transactionMethods.transact({ value: 1n }),
       ).to.be.revertedWithCustomError("InsufficientNativeTokensSupplied")
       expect(methods).to.not.include("eth_sendRawTransaction")
+    })
+
+    it("fails a reverting read in a batch as readContract does", async () => {
+      const { publicClient } = countingSeaport(offererKey)
+      const ownerOf = {
+        address: fixture.testErc721.address,
+        abi: erc721Abi,
+        functionName: "ownerOf",
+      } as const
+      const reader = batchReads(publicClient)
+      const [owned, missing] = await Promise.allSettled([
+        reader.readContract({ ...ownerOf, args: [1n] }),
+        reader.readContract({ ...ownerOf, args: [999n] }),
+      ])
+      expect(methods).to.deep.equal(["eth_call"])
+      expect(owned).to.deep.equal({ status: "fulfilled", value: offerer })
+
+      const direct = await publicClient
+        .readContract({ ...ownerOf, args: [999n] })
+        .then(
+          () => {
+            throw new Error("read succeeded")
+          },
+          (error: ContractFunctionExecutionError) => error,
+        )
+      if (missing.status !== "rejected") throw new Error("read succeeded")
+      expect(missing.reason).to.be.instanceOf(ContractFunctionExecutionError)
+      expect(direct).to.be.instanceOf(ContractFunctionExecutionError)
+      expect(missing.reason.cause.name).to.equal(direct.cause.name)
+      expect(missing.reason.cause.shortMessage).to.equal(
+        direct.cause.shortMessage,
+      )
+    })
+
+    it("reads getApproved with isApprovedForAll, and fails on it only when it is needed", async () => {
+      const { publicClient } = countingSeaport(offererKey)
+      const { testErc1155, seaportContract } = fixture
+      // An ERC1155 contract read as an ERC721 has isApprovedForAll, but its
+      // getApproved reverts.
+      await testErc1155.write.setApprovalForAll(
+        [seaportContract.address, true],
+        { account: privateKeyToAccount(offererKey) },
+      )
+      methods = []
+      const item = {
+        itemType: ItemType.ERC721,
+        token: testErc1155.address,
+        identifierOrCriteria: 1n,
+        startAmount: 1n,
+        endAmount: 1n,
+      }
+
+      expect(
+        await approvedItemAmount(
+          offerer,
+          item,
+          seaportContract.address,
+          batchReads(publicClient),
+        ),
+      ).to.equal(MAX_INT)
+      expect(methods).to.deep.equal(["eth_call"])
+
+      await expect(
+        approvedItemAmount(
+          fulfiller,
+          item,
+          seaportContract.address,
+          batchReads(publicClient),
+        ),
+      ).to.be.rejectedWith(ContractFunctionExecutionError)
     })
   },
 )
