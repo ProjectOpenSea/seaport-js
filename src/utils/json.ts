@@ -26,14 +26,33 @@ import type {
 // empty string, a float, a JSON number past 2^53) would otherwise be coerced
 // into a different order than the one the API sent, and the library's own
 // balance, approval and value checks would run on it.
+/** A short description of a bad value for an error message; never throws. */
+const describe = (value: unknown): string => {
+  if (typeof value === "bigint") return `${value}n`
+  if (value === null || typeof value !== "object") {
+    return String(JSON.stringify(value) ?? value)
+  }
+  return Array.isArray(value) ? "an array" : "an object"
+}
+
 const invalid = (field: string, value: unknown): never => {
   throw new SeaportError(
     "INVALID_ORDER_JSON",
-    `Order JSON has an invalid ${field}: ${
-      typeof value === "bigint" ? `${value}n` : JSON.stringify(value)
-    }`,
+    `Order JSON has an invalid ${field}: ${describe(value)}`,
   )
 }
+
+/** The value as a plain object, or an INVALID_ORDER_JSON error. */
+const asObject = <T>(value: unknown, field: string): T =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as T)
+    : invalid(field, value)
+
+/** The value as an array of objects, or an INVALID_ORDER_JSON error. */
+const asObjectArray = <T>(value: unknown, field: string): T[] =>
+  Array.isArray(value)
+    ? value.map((item, i) => asObject<T>(item, `${field}[${i}]`))
+    : invalid(field, value)
 
 const parseUint = (value: unknown, field: string): bigint => {
   if (typeof value === "bigint") {
@@ -120,35 +139,43 @@ export const orderComponentsToJson = (
 
 /**
  * Converts order components from JSON, as an API returns them, to the bigint
- * form seaport-js takes. Numbers may be JSON numbers (safe integers only) or
- * decimal or 0x-prefixed hex strings. Only the order's own fields are read;
- * anything else on the object is left behind. A malformed value throws
- * `SeaportError("INVALID_ORDER_JSON")` rather than being coerced.
+ * form seaport-js takes. Numbers may be JSON numbers (safe integers only),
+ * decimal or 0x-prefixed hex strings, or bigints. Only the order's own fields
+ * are read; anything else on the object is left behind. A malformed value or
+ * shape throws `SeaportError("INVALID_ORDER_JSON")` rather than being coerced.
  */
 export const orderComponentsFromJson = (
-  parameters: OrderComponentsJsonInput,
-): OrderComponents => ({
-  offerer: parseAddress(parameters.offerer, "offerer"),
-  zone: parseAddress(parameters.zone, "zone"),
-  offer: parameters.offer.map(offerItemFromJson),
-  consideration: parameters.consideration.map(
-    (item: ConsiderationItemJsonInput): ConsiderationItem => ({
-      ...offerItemFromJson(item),
-      recipient: parseAddress(item.recipient, "recipient"),
-    }),
-  ),
-  orderType: parseEnum(parameters.orderType, "orderType", 4),
-  startTime: parseUint(parameters.startTime, "startTime"),
-  endTime: parseUint(parameters.endTime, "endTime"),
-  zoneHash: parseHex(parameters.zoneHash, "zoneHash", 32),
-  salt: parseUint(parameters.salt, "salt"),
-  conduitKey: parseHex(parameters.conduitKey, "conduitKey", 32),
-  totalOriginalConsiderationItems: parseUint(
-    parameters.totalOriginalConsiderationItems,
-    "totalOriginalConsiderationItems",
-  ),
-  counter: parseUint(parameters.counter, "counter"),
-})
+  input: OrderComponentsJsonInput,
+): OrderComponents => {
+  const parameters = asObject<OrderComponentsJsonInput>(input, "parameters")
+  return {
+    offerer: parseAddress(parameters.offerer, "offerer"),
+    zone: parseAddress(parameters.zone, "zone"),
+    offer: asObjectArray<OfferItemJsonInput>(parameters.offer, "offer").map(
+      offerItemFromJson,
+    ),
+    consideration: asObjectArray<ConsiderationItemJsonInput>(
+      parameters.consideration,
+      "consideration",
+    ).map(
+      (item): ConsiderationItem => ({
+        ...offerItemFromJson(item),
+        recipient: parseAddress(item.recipient, "recipient"),
+      }),
+    ),
+    orderType: parseEnum(parameters.orderType, "orderType", 4),
+    startTime: parseUint(parameters.startTime, "startTime"),
+    endTime: parseUint(parameters.endTime, "endTime"),
+    zoneHash: parseHex(parameters.zoneHash, "zoneHash", 32),
+    salt: parseUint(parameters.salt, "salt"),
+    conduitKey: parseHex(parameters.conduitKey, "conduitKey", 32),
+    totalOriginalConsiderationItems: parseUint(
+      parameters.totalOriginalConsiderationItems,
+      "totalOriginalConsiderationItems",
+    ),
+    counter: parseUint(parameters.counter, "counter"),
+  }
+}
 
 /** Converts an order to JSON values; see {@link orderComponentsToJson}. */
 export const orderToJson = ({
@@ -160,10 +187,15 @@ export const orderToJson = ({
 })
 
 /** Converts an order from JSON values; see {@link orderComponentsFromJson}. */
-export const orderFromJson = ({
-  parameters,
-  signature,
-}: OrderWithCounterJsonInput): OrderWithCounter => ({
-  parameters: orderComponentsFromJson(parameters),
-  signature: parseHex(signature, "signature"),
-})
+export const orderFromJson = (
+  input: OrderWithCounterJsonInput,
+): OrderWithCounter => {
+  const { parameters, signature } = asObject<OrderWithCounterJsonInput>(
+    input,
+    "order",
+  )
+  return {
+    parameters: orderComponentsFromJson(parameters),
+    signature: parseHex(signature, "signature"),
+  }
+}
