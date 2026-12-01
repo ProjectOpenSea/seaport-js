@@ -1,53 +1,66 @@
-import type { ethers } from "ethers"
+import { type Address, isAddressEqual } from "viem"
+import { erc20Abi, erc721Abi, erc1155Abi } from "../abi/erc"
 import { ItemType } from "../constants"
-import type { InputCriteria, Item } from "../types"
-import { connectERC20, connectERC721, connectERC1155 } from "./contracts"
+import type { InputCriteria, Item, SeaportConfig } from "../types"
 import { isErc20Item, isErc721Item, isErc1155Item } from "./item"
 
 export const balanceOf = async (
-  owner: string,
+  owner: Address,
   item: Item,
-  provider: ethers.Provider,
+  publicClient: SeaportConfig["publicClient"],
   criteria?: InputCriteria,
 ): Promise<bigint> => {
-  if (isErc721Item(item.itemType)) {
-    const contract = connectERC721(item.token, provider)
+  const ownsToken = async (tokenId: bigint) => {
+    const ownerOf = await publicClient.readContract({
+      address: item.token,
+      abi: erc721Abi,
+      functionName: "ownerOf",
+      args: [tokenId],
+    })
+    return isAddressEqual(ownerOf, owner) ? 1n : 0n
+  }
 
+  if (isErc721Item(item.itemType)) {
     if (item.itemType === ItemType.ERC721_WITH_CRITERIA) {
       return criteria
-        ? contract
-            .ownerOf(criteria.identifier)
-            .then(ownerOf =>
-              BigInt(ownerOf.toLowerCase() === owner.toLowerCase()),
-            )
-        : contract.balanceOf(owner)
+        ? ownsToken(criteria.identifier)
+        : publicClient.readContract({
+            address: item.token,
+            abi: erc721Abi,
+            functionName: "balanceOf",
+            args: [owner],
+          })
     }
 
-    return contract
-      .ownerOf(item.identifierOrCriteria)
-      .then(ownerOf => BigInt(ownerOf.toLowerCase() === owner.toLowerCase()))
-  } else if (isErc1155Item(item.itemType)) {
-    const contract = connectERC1155(item.token, provider)
+    return ownsToken(item.identifierOrCriteria)
+  }
 
-    if (item.itemType === ItemType.ERC1155_WITH_CRITERIA) {
-      if (!criteria) {
-        // We don't have a good way to determine the balance of an erc1155 criteria item unless explicit
-        // identifiers are provided, so just assume the offerer has sufficient balance
-        const startAmount = BigInt(item.startAmount)
-        const endAmount = BigInt(item.endAmount)
-
-        return startAmount > endAmount ? startAmount : endAmount
-      }
-      return contract.balanceOf(owner, criteria.identifier)
+  if (isErc1155Item(item.itemType)) {
+    if (item.itemType === ItemType.ERC1155_WITH_CRITERIA && !criteria) {
+      // We don't have a good way to determine the balance of an erc1155 criteria item unless explicit
+      // identifiers are provided, so just assume the offerer has sufficient balance
+      // biome-ignore lint/complexity/useMathMinMax: Math.max does not take bigint
+      return item.startAmount > item.endAmount
+        ? item.startAmount
+        : item.endAmount
     }
 
-    return contract.balanceOf(owner, item.identifierOrCriteria)
+    return publicClient.readContract({
+      address: item.token,
+      abi: erc1155Abi,
+      functionName: "balanceOf",
+      args: [owner, criteria?.identifier ?? item.identifierOrCriteria],
+    })
   }
 
   if (isErc20Item(item.itemType)) {
-    const contract = connectERC20(item.token, provider)
-    return contract.balanceOf(owner)
+    return publicClient.readContract({
+      address: item.token,
+      abi: erc20Abi,
+      functionName: "balanceOf",
+      args: [owner],
+    })
   }
 
-  return provider.getBalance(owner)
+  return publicClient.getBalance({ address: owner })
 }

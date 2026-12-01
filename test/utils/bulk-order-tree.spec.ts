@@ -1,7 +1,9 @@
 import { expect } from "chai"
+import type { Hex } from "viem"
 import { ItemType, OrderType } from "../../src/constants"
 import type { OrderComponents } from "../../src/types"
 import { getBulkOrderTree } from "../../src/utils/eip712/bulk-orders"
+import type { TypedOrderComponents } from "../../src/utils/hash"
 import { withoutGlobalBuffer } from "./without-global-buffer"
 
 // getBulkOrderTree backs Seaport.signBulkOrder and Seaport._getBulkMessageToSign.
@@ -12,42 +14,42 @@ import { withoutGlobalBuffer } from "./without-global-buffer"
 // encoded proof is what lands in an order's `signature`, so drift here breaks
 // every bulk order signed against the old shape.
 describe("getBulkOrderTree", () => {
-  const orderComponents = (salt: string): OrderComponents => ({
+  const orderComponents = (salt: bigint): OrderComponents => ({
     offerer: `0x${"11".repeat(20)}`,
     zone: `0x${"22".repeat(20)}`,
     offer: [
       {
         itemType: ItemType.ERC721,
         token: `0x${"33".repeat(20)}`,
-        identifierOrCriteria: "7",
-        startAmount: "1",
-        endAmount: "1",
+        identifierOrCriteria: 7n,
+        startAmount: 1n,
+        endAmount: 1n,
       },
     ],
     consideration: [
       {
         itemType: ItemType.NATIVE,
         token: `0x${"00".repeat(20)}`,
-        identifierOrCriteria: "0",
-        startAmount: "1000",
-        endAmount: "1000",
+        identifierOrCriteria: 0n,
+        startAmount: 1000n,
+        endAmount: 1000n,
         recipient: `0x${"44".repeat(20)}`,
       },
     ],
     orderType: OrderType.FULL_OPEN,
-    startTime: "1",
-    endTime: "2",
+    startTime: 1n,
+    endTime: 2n,
     zoneHash: `0x${"00".repeat(32)}`,
     salt,
-    totalOriginalConsiderationItems: "1",
+    totalOriginalConsiderationItems: 1n,
     conduitKey: `0x${"00".repeat(32)}`,
-    counter: "0",
+    counter: 0n,
   })
 
   const orders = (count: number) =>
-    Array.from({ length: count }, (_, i) => orderComponents(String(i + 1)))
+    Array.from({ length: count }, (_, i) => orderComponents(BigInt(i + 1)))
 
-  const signature = `0x${"ab".repeat(64)}`
+  const signature: Hex = `0x${"ab".repeat(64)}`
 
   // One order and three orders both pad the tree with default leaves, which is
   // the `fillDefaultHash` option whose type changed.
@@ -103,11 +105,12 @@ describe("getBulkOrderTree", () => {
     // getDataToSign is what Seaport.signBulkOrder hands to signTypedData, and
     // it runs through the same tree construction.
     const chunks = withoutGlobalBuffer(
-      () => getBulkOrderTree(orders(2)).getDataToSign() as OrderComponents[],
+      () =>
+        getBulkOrderTree(orders(2)).getDataToSign() as TypedOrderComponents[],
     )
 
     expect(chunks).to.have.lengthOf(2)
-    expect(chunks[0].salt).to.eq("1")
-    expect(chunks[1].salt).to.eq("2")
+    expect(chunks[0].salt).to.eq(1n)
+    expect(chunks[1].salt).to.eq(2n)
   })
 })

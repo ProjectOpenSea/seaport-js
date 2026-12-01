@@ -1,6 +1,5 @@
 import { expect } from "chai"
-import type { JsonRpcSigner } from "ethers"
-import { parseEther } from "ethers"
+import { type Address, parseEther } from "viem"
 import { ItemType } from "../src/constants"
 import type { CreateOrderInput } from "../src/types"
 import { MerkleTree } from "../src/utils/merkletree"
@@ -9,35 +8,35 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a fulfiller I want to tip in a token the order does not carry",
   fixture => {
-    let offerer: JsonRpcSigner
-    let fulfiller: JsonRpcSigner
-    let tipRecipient: JsonRpcSigner
+    let offerer: Address
+    let fulfiller: Address
+    let tipRecipient: Address
     let erc20Listing: CreateOrderInput
-    const nftId = "1"
+    const nftId = 1n
     const listingPrice = parseEther("10")
     const tipAmount = parseEther("1")
 
     beforeEach(async () => {
-      const { ethers, testErc20, testErc721 } = fixture
-      ;[offerer, , fulfiller, tipRecipient] = await ethers.getSigners()
+      const { accounts, testErc20, testErc721 } = fixture
+      ;[offerer, , fulfiller, tipRecipient] = accounts
 
-      await testErc721.mint(await offerer.getAddress(), nftId)
-      await testErc20.mint(await fulfiller.getAddress(), listingPrice)
+      await testErc721.write.mint([offerer, nftId])
+      await testErc20.write.mint([fulfiller, listingPrice])
 
       erc20Listing = {
-        startTime: "0",
+        startTime: 0n,
         offer: [
           {
             itemType: ItemType.ERC721,
-            token: await testErc721.getAddress(),
+            token: testErc721.address,
             identifier: nftId,
           },
         ],
         consideration: [
           {
-            amount: listingPrice.toString(),
-            token: await testErc20.getAddress(),
-            recipient: await offerer.getAddress(),
+            amount: listingPrice,
+            token: testErc20.address,
+            recipient: offerer,
           },
         ],
       }
@@ -46,16 +45,15 @@ describeWithFixture(
     it("rejects a criteria-based tip instead of building an unresolvable order", async () => {
       const { seaport, testErc721 } = fixture
 
-      const { executeAllActions } = await seaport.createOrder(
-        erc20Listing,
-        await offerer.getAddress(),
-      )
+      const { executeAllActions } = await seaport.createOrder(erc20Listing, {
+        account: offerer,
+      })
       const order = await executeAllActions()
 
       // The fulfiller has to actually own the tipped NFT, or the balance fetch
       // reverts NOT_MINTED before the guard is reached.
-      await testErc721.mint(await fulfiller.getAddress(), "42")
-      const tree = new MerkleTree(["42", "43"])
+      await testErc721.write.mint([fulfiller, 42n])
+      const tree = new MerkleTree([42n, 43n])
 
       // A criteria tip is counted when validating that enough criterias were
       // supplied, but resolvers are generated from the order alone, so without
@@ -64,16 +62,16 @@ describeWithFixture(
       await expect(
         seaport.fulfillOrder({
           order,
-          accountAddress: await fulfiller.getAddress(),
+          account: fulfiller,
           considerationCriteria: [
-            { identifier: "42", proof: tree.getProof("42") },
+            { identifier: 42n, proof: tree.getProof(42n) },
           ],
           tips: [
             {
               itemType: ItemType.ERC721,
-              token: await testErc721.getAddress(),
+              token: testErc721.address,
               criteria: tree.getRoot(),
-              recipient: await tipRecipient.getAddress(),
+              recipient: tipRecipient,
             },
           ],
         }),
@@ -81,24 +79,24 @@ describeWithFixture(
     })
 
     it("surfaces the approval a second ERC20 tip needs", async () => {
-      const { seaport, testErc20, testErc20USDC, testErc721 } = fixture
+      const { seaport, publicClient, testErc20, testErc20USDC, testErc721 } =
+        fixture
 
-      await testErc20USDC.mint(await fulfiller.getAddress(), tipAmount)
+      await testErc20USDC.write.mint([fulfiller, tipAmount])
 
-      const { executeAllActions } = await seaport.createOrder(
-        erc20Listing,
-        await offerer.getAddress(),
-      )
+      const { executeAllActions } = await seaport.createOrder(erc20Listing, {
+        account: offerer,
+      })
       const order = await executeAllActions()
 
       const { actions } = await seaport.fulfillOrder({
         order,
-        accountAddress: await fulfiller.getAddress(),
+        account: fulfiller,
         tips: [
           {
-            amount: tipAmount.toString(),
-            token: await testErc20USDC.getAddress(),
-            recipient: await tipRecipient.getAddress(),
+            amount: tipAmount,
+            token: testErc20USDC.address,
+            recipient: tipRecipient,
           },
         ],
       })
@@ -111,53 +109,49 @@ describeWithFixture(
       )
 
       expect(approvalActions.map(action => action.token)).to.have.members([
-        await testErc20.getAddress(),
-        await testErc20USDC.getAddress(),
+        testErc20.address,
+        testErc20USDC.address,
       ])
 
       for (const approvalAction of approvalActions) {
-        await approvalAction.transactionMethods.transact()
+        await publicClient.waitForTransactionReceipt({
+          hash: await approvalAction.transactionMethods.transact(),
+        })
       }
 
       const fulfillAction = actions[actions.length - 1]
-      const transaction = await fulfillAction.transactionMethods.transact()
-      await transaction.wait()
+      const hash = await fulfillAction.transactionMethods.transact()
+      await publicClient.waitForTransactionReceipt({ hash })
 
-      expect(await testErc721.ownerOf(nftId)).to.eq(
-        await fulfiller.getAddress(),
+      expect(await testErc721.read.ownerOf([nftId])).to.eq(fulfiller)
+      expect(await testErc20USDC.read.balanceOf([tipRecipient])).to.eq(
+        tipAmount,
       )
-      expect(
-        await testErc20USDC.balanceOf(await tipRecipient.getAddress()),
-      ).to.eq(tipAmount)
     })
 
     it("carries a native tip as msg.value through fulfillOrders", async () => {
-      const { ethers, seaport, testErc721 } = fixture
+      const { seaport, publicClient, testErc721 } = fixture
 
-      const { executeAllActions } = await seaport.createOrder(
-        erc20Listing,
-        await offerer.getAddress(),
-      )
+      const { executeAllActions } = await seaport.createOrder(erc20Listing, {
+        account: offerer,
+      })
       const order = await executeAllActions()
 
       const { actions } = await seaport.fulfillOrders({
         fulfillOrderDetails: [
           {
             order,
-            tips: [
-              {
-                amount: tipAmount.toString(),
-                recipient: await tipRecipient.getAddress(),
-              },
-            ],
+            tips: [{ amount: tipAmount, recipient: tipRecipient }],
           },
         ],
-        accountAddress: await fulfiller.getAddress(),
+        account: fulfiller,
       })
 
       const approvalAction = actions[0]
       expect(approvalAction.type).to.eq("approval")
-      await approvalAction.transactionMethods.transact()
+      await publicClient.waitForTransactionReceipt({
+        hash: await approvalAction.transactionMethods.transact(),
+      })
 
       // The listing is priced in ERC20, so the tip is the order's only native
       // item and has to be carried as msg.value.
@@ -166,18 +160,16 @@ describeWithFixture(
         await fulfillAction.transactionMethods.buildTransaction()
       expect(transactionRequest.value).to.eq(tipAmount)
 
-      const balanceBefore = await ethers.provider.getBalance(
-        await tipRecipient.getAddress(),
-      )
+      const balanceBefore = await publicClient.getBalance({
+        address: tipRecipient,
+      })
 
-      const transaction = await fulfillAction.transactionMethods.transact()
-      await transaction.wait()
+      const hash = await fulfillAction.transactionMethods.transact()
+      await publicClient.waitForTransactionReceipt({ hash })
 
-      expect(await testErc721.ownerOf(nftId)).to.eq(
-        await fulfiller.getAddress(),
-      )
+      expect(await testErc721.read.ownerOf([nftId])).to.eq(fulfiller)
       expect(
-        (await ethers.provider.getBalance(await tipRecipient.getAddress())) -
+        (await publicClient.getBalance({ address: tipRecipient })) -
           balanceBefore,
       ).to.eq(tipAmount)
     })

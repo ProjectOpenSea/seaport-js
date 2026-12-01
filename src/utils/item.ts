@@ -25,7 +25,7 @@ export const isCriteriaItem = (itemType: Item["itemType"]) =>
 
 export type TimeBasedItemParams = {
   isConsiderationItem?: boolean
-  currentBlockTimestamp: number
+  currentBlockTimestamp: bigint
   ascendingAmountTimestampBuffer: number
 } & Pick<OrderParameters, "startTime" | "endTime">
 
@@ -36,11 +36,8 @@ export const getPresentItemAmount = ({
 }: Pick<Item, "startAmount" | "endAmount"> & {
   timeBasedItemParams?: TimeBasedItemParams
 }): bigint => {
-  const startAmountBn = BigInt(startAmount)
-  const endAmountBn = BigInt(endAmount)
-
   if (!timeBasedItemParams) {
-    return startAmountBn > endAmountBn ? startAmountBn : endAmountBn
+    return startAmount > endAmount ? startAmount : endAmount
   }
 
   const {
@@ -51,31 +48,26 @@ export const getPresentItemAmount = ({
     endTime,
   } = timeBasedItemParams
 
-  const startTimeBn = BigInt(startTime)
-  const endTimeBn = BigInt(endTime)
+  const duration = endTime - startTime
+  const isAscending = endAmount > startAmount
+  const adjustedBlockTimestamp = isAscending
+    ? currentBlockTimestamp + BigInt(ascendingAmountTimestampBuffer)
+    : currentBlockTimestamp
 
-  const duration = endTimeBn - startTimeBn
-  const isAscending = endAmountBn > startAmountBn
-  const adjustedBlockTimestamp = BigInt(
-    isAscending
-      ? currentBlockTimestamp + ascendingAmountTimestampBuffer
-      : currentBlockTimestamp,
-  )
-
-  if (adjustedBlockTimestamp < startTimeBn) {
-    return startAmountBn
+  if (adjustedBlockTimestamp < startTime) {
+    return startAmount
   }
 
   // A zero-duration order would divide by zero below. Seaport rejects these at
   // _verifyTime (endTime <= block.timestamp reverts InvalidTime), so the value
   // is inert; returning endAmount just avoids a RangeError during derivation.
   if (duration === 0n) {
-    return endAmountBn
+    return endAmount
   }
 
   const elapsed =
-    (adjustedBlockTimestamp > endTimeBn ? endTimeBn : adjustedBlockTimestamp) -
-    startTimeBn
+    (adjustedBlockTimestamp > endTime ? endTime : adjustedBlockTimestamp) -
+    startTime
 
   const remaining = duration - elapsed
 
@@ -83,8 +75,8 @@ export const getPresentItemAmount = ({
   // For offer items, we round down
   // For consideration items, we round up
   return (
-    (startAmountBn * remaining +
-      endAmountBn * elapsed +
+    (startAmount * remaining +
+      endAmount * elapsed +
       (isConsiderationItem ? duration - 1n : 0n)) /
     duration
   )
@@ -104,8 +96,9 @@ export const getSummedTokenAndIdentifierAmounts = ({
   const tokenAndIdentifierToSummedAmount = items.reduce<
     Record<string, Record<string, bigint>>
   >((map, item) => {
-    const identifierOrCriteria =
-      itemToCriteria.get(item)?.identifier ?? item.identifierOrCriteria
+    const identifierOrCriteria = String(
+      itemToCriteria.get(item)?.identifier ?? item.identifierOrCriteria,
+    )
     // The same token can arrive in different casings (e.g. checksummed from one
     // source, lowercased from another). Normalize the key so those items are
     // summed into a single bucket, matching the case-insensitive lookup done by
@@ -140,7 +133,7 @@ export const getSummedTokenAndIdentifierAmounts = ({
  */
 export const getMaximumSizeForOrder = ({
   parameters: { offer, consideration },
-}: Order) => {
+}: Pick<Order, "parameters">) => {
   const allItems = [...offer, ...consideration]
 
   const amounts = allItems.flatMap(({ startAmount, endAmount }) => [

@@ -1,4 +1,5 @@
 import { expect } from "chai"
+import type { Address } from "viem"
 import { ItemType } from "../../src/constants"
 import type { Item } from "../../src/types"
 import {
@@ -10,12 +11,12 @@ describe("getPresentItemAmount", () => {
   describe("zero-duration order (startTime === endTime)", () => {
     it("returns endAmount without throwing RangeError for ascending amounts", () => {
       const result = getPresentItemAmount({
-        startAmount: "1000",
-        endAmount: "2000",
+        startAmount: 1000n,
+        endAmount: 2000n,
         timeBasedItemParams: {
-          startTime: "1000",
-          endTime: "1000",
-          currentBlockTimestamp: 1001,
+          startTime: 1000n,
+          endTime: 1000n,
+          currentBlockTimestamp: 1001n,
           ascendingAmountTimestampBuffer: 0,
           isConsiderationItem: false,
         },
@@ -25,12 +26,12 @@ describe("getPresentItemAmount", () => {
 
     it("returns endAmount without throwing RangeError for descending amounts", () => {
       const result = getPresentItemAmount({
-        startAmount: "2000",
-        endAmount: "1000",
+        startAmount: 2000n,
+        endAmount: 1000n,
         timeBasedItemParams: {
-          startTime: "1000",
-          endTime: "1000",
-          currentBlockTimestamp: 1001,
+          startTime: 1000n,
+          endTime: 1000n,
+          currentBlockTimestamp: 1001n,
           ascendingAmountTimestampBuffer: 0,
           isConsiderationItem: false,
         },
@@ -40,12 +41,12 @@ describe("getPresentItemAmount", () => {
 
     it("returns endAmount for consideration items", () => {
       const result = getPresentItemAmount({
-        startAmount: "1000",
-        endAmount: "3000",
+        startAmount: 1000n,
+        endAmount: 3000n,
         timeBasedItemParams: {
-          startTime: "500",
-          endTime: "500",
-          currentBlockTimestamp: 600,
+          startTime: 500n,
+          endTime: 500n,
+          currentBlockTimestamp: 600n,
           ascendingAmountTimestampBuffer: 300,
           isConsiderationItem: true,
         },
@@ -58,12 +59,12 @@ describe("getPresentItemAmount", () => {
       // division. The zero-duration guard sits below that branch so this keeps
       // returning startAmount rather than endAmount.
       const result = getPresentItemAmount({
-        startAmount: "1000",
-        endAmount: "2000",
+        startAmount: 1000n,
+        endAmount: 2000n,
         timeBasedItemParams: {
-          startTime: "2000",
-          endTime: "2000",
-          currentBlockTimestamp: 1000,
+          startTime: 2000n,
+          endTime: 2000n,
+          currentBlockTimestamp: 1000n,
           ascendingAmountTimestampBuffer: 0,
           isConsiderationItem: false,
         },
@@ -74,20 +75,20 @@ describe("getPresentItemAmount", () => {
 })
 
 describe("getSummedTokenAndIdentifierAmounts", () => {
-  const erc20Item = (token: string, amount: string): Item => ({
+  const erc20Item = (token: Address, amount: bigint): Item => ({
     itemType: ItemType.ERC20,
     token,
-    identifierOrCriteria: "0",
+    identifierOrCriteria: 0n,
     startAmount: amount,
     endAmount: amount,
   })
 
   it("sums amounts for the same token regardless of address casing", () => {
     const checksummed = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
-    const lowercased = checksummed.toLowerCase()
+    const lowercased = checksummed.toLowerCase() as Address
 
     const result = getSummedTokenAndIdentifierAmounts({
-      items: [erc20Item(checksummed, "100"), erc20Item(lowercased, "200")],
+      items: [erc20Item(checksummed, 100n), erc20Item(lowercased, 200n)],
       criterias: [],
     })
 

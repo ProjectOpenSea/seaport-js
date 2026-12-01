@@ -1,6 +1,5 @@
 import { expect } from "chai"
-import type { JsonRpcSigner } from "ethers"
-import { parseEther } from "ethers"
+import { type Address, parseEther } from "viem"
 import { ItemType } from "../src/constants"
 import type { CreateOrderInput, OrderWithCounter } from "../src/types"
 import { describeWithFixture } from "./utils/setup"
@@ -8,10 +7,10 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user accepting several bids I want the batch check to know where the proceeds go",
   fixture => {
-    let offerer: JsonRpcSigner
-    let zone: JsonRpcSigner
-    let fulfiller: JsonRpcSigner
-    let recipient: JsonRpcSigner
+    let offerer: Address
+    let zone: Address
+    let fulfiller: Address
+    let recipient: Address
     let firstBid: OrderWithCounter
     let secondBid: OrderWithCounter
 
@@ -21,40 +20,40 @@ describeWithFixture(
     const fulfillerBalance = parseEther("0.3")
 
     beforeEach(async () => {
-      const { ethers, seaport, testErc20, testErc721 } = fixture
-      ;[offerer, zone, fulfiller, recipient] = await ethers.getSigners()
+      const { accounts, seaport, testErc20, testErc721 } = fixture
+      ;[offerer, zone, fulfiller, recipient] = accounts
 
-      await testErc721.mint(await fulfiller.getAddress(), "301")
-      await testErc721.mint(await fulfiller.getAddress(), "302")
-      await testErc20.mint(await offerer.getAddress(), bidAmount * 2n)
-      await testErc20.mint(await fulfiller.getAddress(), fulfillerBalance)
+      await testErc721.write.mint([fulfiller, 301n])
+      await testErc721.write.mint([fulfiller, 302n])
+      await testErc20.write.mint([offerer, bidAmount * 2n])
+      await testErc20.write.mint([fulfiller, fulfillerBalance])
 
-      const buildBid = async (nftId: string) => {
+      const buildBid = async (nftId: bigint) => {
         const input: CreateOrderInput = {
-          startTime: "0",
+          startTime: 0n,
           offer: [
             {
-              token: await testErc20.getAddress(),
-              amount: bidAmount.toString(),
+              token: testErc20.address,
+              amount: bidAmount,
             },
           ],
           consideration: [
             {
               itemType: ItemType.ERC721,
-              token: await testErc721.getAddress(),
+              token: testErc721.address,
               identifier: nftId,
-              recipient: await offerer.getAddress(),
+              recipient: offerer,
             },
           ],
-          fees: [{ recipient: await zone.getAddress(), basisPoints: 250 }],
+          fees: [{ recipient: zone, basisPoints: 250 }],
         }
         return (
-          await seaport.createOrder(input, await offerer.getAddress())
+          await seaport.createOrder(input, { account: offerer })
         ).executeAllActions()
       }
 
-      firstBid = await buildBid("301")
-      secondBid = await buildBid("302")
+      firstBid = await buildBid(301n)
+      secondBid = await buildBid(302n)
     })
 
     it("reports the shortfall when the batch's proceeds go elsewhere", async () => {
@@ -66,26 +65,27 @@ describeWithFixture(
       await expect(
         seaport.fulfillOrders({
           fulfillOrderDetails: [{ order: firstBid }, { order: secondBid }],
-          accountAddress: await fulfiller.getAddress(),
-          recipientAddress: await recipient.getAddress(),
+          account: fulfiller,
+          recipient: recipient,
         }),
       ).to.be.rejectedWith("The fulfiller does not have the balances needed")
     })
 
     it("still lets the batch fund its own fees when the proceeds are kept", async () => {
-      const { seaport, testErc20 } = fixture
+      const { seaport, publicClient, testErc20 } = fixture
 
       const { actions } = await seaport.fulfillOrders({
         fulfillOrderDetails: [{ order: firstBid }, { order: secondBid }],
-        accountAddress: await fulfiller.getAddress(),
+        account: fulfiller,
       })
 
       for (const action of actions) {
-        await (await action.transactionMethods.transact()).wait()
+        const hash = await action.transactionMethods.transact()
+        await publicClient.waitForTransactionReceipt({ hash })
       }
 
       // 0.3 held, 20 received, 0.5 paid out in fees.
-      expect(await testErc20.balanceOf(await fulfiller.getAddress())).to.eq(
+      expect(await testErc20.read.balanceOf([fulfiller])).to.eq(
         parseEther("19.8"),
       )
     })
@@ -95,8 +95,8 @@ describeWithFixture(
 
       const { actions } = await seaport.fulfillOrder({
         order: firstBid,
-        accountAddress: await fulfiller.getAddress(),
-        recipientAddress: await recipient.getAddress(),
+        account: fulfiller,
+        recipient: recipient,
       })
 
       expect(actions.length).to.be.greaterThan(0)

@@ -1,5 +1,5 @@
 import { expect } from "chai"
-import { ethers } from "ethers"
+import { type Address, getAddress, type Hex, zeroAddress, zeroHash } from "viem"
 import { ItemType, OrderType } from "../src/constants"
 import type {
   ConsiderationItem,
@@ -19,21 +19,21 @@ import {
   validateAndSanitizeFromOrderStatus,
 } from "../src/utils/fulfill"
 
-const OFFERER = "0x1111111111111111111111111111111111111111"
-const RECIPIENT = "0x2222222222222222222222222222222222222222"
-const NFT = "0x3333333333333333333333333333333333333333"
-const ZERO_ADDR = "0x0000000000000000000000000000000000000000"
-const ZERO_HASH = `0x${"0".repeat(64)}`
+const OFFERER: Address = "0x1111111111111111111111111111111111111111"
+const RECIPIENT: Address = "0x2222222222222222222222222222222222222222"
+const NFT: Address = "0x3333333333333333333333333333333333333333"
+const ZERO_ADDR = zeroAddress
+const ZERO_HASH = zeroHash
 
-const erc721Item = (tokenId = "1") => ({
+const erc721Item = (tokenId = 1n): OfferItem => ({
   itemType: ItemType.ERC721,
   token: NFT,
   identifierOrCriteria: tokenId,
-  startAmount: "1",
-  endAmount: "1",
+  startAmount: 1n,
+  endAmount: 1n,
 })
 
-const erc1155Item = (tokenId = "1", amount = "5") => ({
+const erc1155Item = (tokenId = 1n, amount = 5n): OfferItem => ({
   itemType: ItemType.ERC1155,
   token: NFT,
   identifierOrCriteria: tokenId,
@@ -49,13 +49,13 @@ const makeOrder = ({
     offerer: OFFERER,
     zone: ZERO_ADDR,
     orderType: OrderType.FULL_OPEN,
-    startTime: "0",
-    endTime: "99999999999",
+    startTime: 0n,
+    endTime: 99999999999n,
     zoneHash: ZERO_HASH,
-    salt: "0",
+    salt: 0n,
     offer,
     consideration,
-    totalOriginalConsiderationItems: consideration.length,
+    totalOriginalConsiderationItems: BigInt(consideration.length),
     conduitKey: ZERO_HASH,
   } satisfies OrderParameters,
   signature: "0x",
@@ -94,8 +94,8 @@ describe("generateFulfillOrdersFulfillments", () => {
       const { offerFulfillments } = generateFulfillOrdersFulfillments(metadata)
 
       expect(offerFulfillments).to.deep.equal([
-        [{ orderIndex: 0, itemIndex: 0 }],
-        [{ orderIndex: 1, itemIndex: 0 }],
+        [{ orderIndex: 0n, itemIndex: 0n }],
+        [{ orderIndex: 1n, itemIndex: 0n }],
       ])
     })
 
@@ -110,21 +110,21 @@ describe("generateFulfillOrdersFulfillments", () => {
         generateFulfillOrdersFulfillments(metadata)
 
       expect(considerationFulfillments).to.deep.equal([
-        [{ orderIndex: 0, itemIndex: 0 }],
-        [{ orderIndex: 1, itemIndex: 0 }],
+        [{ orderIndex: 0n, itemIndex: 0n }],
+        [{ orderIndex: 1n, itemIndex: 0n }],
       ])
     })
 
     it("keeps ERC721s within a single order in separate fulfillment groups", () => {
       const metadata: FulfillOrdersMetadata = [
-        makeMeta(makeOrder({ offer: [erc721Item("1"), erc721Item("1")] })),
+        makeMeta(makeOrder({ offer: [erc721Item(1n), erc721Item(1n)] })),
       ]
 
       const { offerFulfillments } = generateFulfillOrdersFulfillments(metadata)
 
       expect(offerFulfillments).to.deep.equal([
-        [{ orderIndex: 0, itemIndex: 0 }],
-        [{ orderIndex: 0, itemIndex: 1 }],
+        [{ orderIndex: 0n, itemIndex: 0n }],
+        [{ orderIndex: 0n, itemIndex: 1n }],
       ])
     })
   })
@@ -141,8 +141,8 @@ describe("generateFulfillOrdersFulfillments", () => {
       // ERC1155s are fungible per id, so a single transfer of amount 10 is valid.
       expect(offerFulfillments).to.deep.equal([
         [
-          { orderIndex: 0, itemIndex: 0 },
-          { orderIndex: 1, itemIndex: 0 },
+          { orderIndex: 0n, itemIndex: 0n },
+          { orderIndex: 1n, itemIndex: 0n },
         ],
       ])
     })
@@ -151,9 +151,9 @@ describe("generateFulfillOrdersFulfillments", () => {
       const item: ConsiderationItem = {
         itemType: ItemType.ERC20,
         token: NFT,
-        identifierOrCriteria: "0",
-        startAmount: "100",
-        endAmount: "100",
+        identifierOrCriteria: 0n,
+        startAmount: 100n,
+        endAmount: 100n,
         recipient: RECIPIENT,
       }
       const metadata: FulfillOrdersMetadata = [
@@ -166,39 +166,39 @@ describe("generateFulfillOrdersFulfillments", () => {
 
       expect(considerationFulfillments).to.deep.equal([
         [
-          { orderIndex: 0, itemIndex: 0 },
-          { orderIndex: 1, itemIndex: 0 },
+          { orderIndex: 0n, itemIndex: 0n },
+          { orderIndex: 1n, itemIndex: 0n },
         ],
       ])
     })
 
     // Addresses with hex letters, so the checksummed and lowercased forms differ.
-    const MIXED_CASE_TOKEN = ethers.getAddress(
+    const MIXED_CASE_TOKEN = getAddress(
       "0xabcdef0123456789abcdef0123456789abcdef01",
     )
-    const MIXED_CASE_PARTY = ethers.getAddress(
+    const MIXED_CASE_PARTY = getAddress(
       "0xfedcba9876543210fedcba9876543210fedcba98",
     )
-    const MIXED_CASE_OPERATOR = ethers.getAddress(
+    const MIXED_CASE_OPERATOR = getAddress(
       "0xa1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
     )
 
     it("aggregates consideration ERC20s whose token or recipient differ only in casing", () => {
       const item = (
-        casing: (address: string) => string,
+        casing: (address: Address) => Address,
       ): ConsiderationItem => ({
         itemType: ItemType.ERC20,
         token: casing(MIXED_CASE_TOKEN),
-        identifierOrCriteria: "0",
-        startAmount: "100",
-        endAmount: "100",
+        identifierOrCriteria: 0n,
+        startAmount: 100n,
+        endAmount: 100n,
         recipient: casing(MIXED_CASE_PARTY),
       })
       const metadata: FulfillOrdersMetadata = [
         makeMeta(makeOrder({ consideration: [item(address => address)] })),
         makeMeta(
           makeOrder({
-            consideration: [item(address => address.toLowerCase())],
+            consideration: [item(address => address.toLowerCase() as Address)],
           }),
         ),
       ]
@@ -208,22 +208,22 @@ describe("generateFulfillOrdersFulfillments", () => {
 
       expect(considerationFulfillments).to.deep.equal([
         [
-          { orderIndex: 0, itemIndex: 0 },
-          { orderIndex: 1, itemIndex: 0 },
+          { orderIndex: 0n, itemIndex: 0n },
+          { orderIndex: 1n, itemIndex: 0n },
         ],
       ])
     })
 
     it("aggregates offer ERC20s whose token, offerer or operator differ only in casing", () => {
-      const meta = (casing: (address: string) => string) => {
+      const meta = (casing: (address: Address) => Address) => {
         const order = makeOrder({
           offer: [
             {
               itemType: ItemType.ERC20,
               token: casing(MIXED_CASE_TOKEN),
-              identifierOrCriteria: "0",
-              startAmount: "100",
-              endAmount: "100",
+              identifierOrCriteria: 0n,
+              startAmount: 100n,
+              endAmount: 100n,
             },
           ],
         })
@@ -240,15 +240,15 @@ describe("generateFulfillOrdersFulfillments", () => {
       }
       const metadata: FulfillOrdersMetadata = [
         meta(address => address),
-        meta(address => address.toLowerCase()),
+        meta(address => address.toLowerCase() as Address),
       ]
 
       const { offerFulfillments } = generateFulfillOrdersFulfillments(metadata)
 
       expect(offerFulfillments).to.deep.equal([
         [
-          { orderIndex: 0, itemIndex: 0 },
-          { orderIndex: 1, itemIndex: 0 },
+          { orderIndex: 0n, itemIndex: 0n },
+          { orderIndex: 1n, itemIndex: 0n },
         ],
       ])
     })
@@ -256,28 +256,28 @@ describe("generateFulfillOrdersFulfillments", () => {
 })
 
 describe("offerItemsLandWithFulfiller", () => {
-  const FULFILLER = "0x5555555555555555555555555555555555555555"
-  const OTHER = "0x6666666666666666666666666666666666666666"
+  const FULFILLER: Address = "0x5555555555555555555555555555555555555555"
+  const OTHER: Address = "0x6666666666666666666666666666666666666666"
 
-  it("returns true when recipientAddress is ethers.ZeroAddress", () => {
+  it("returns true when recipientAddress is the zero address", () => {
     expect(offerItemsLandWithFulfiller(ZERO_ADDR, FULFILLER)).to.be.true
   })
 
   it("returns true when recipientAddress is empty string", () => {
-    expect(offerItemsLandWithFulfiller("", FULFILLER)).to.be.true
+    expect(offerItemsLandWithFulfiller("" as Address, FULFILLER)).to.be.true
   })
 
   it("returns true when recipientAddress matches fulfillerAddress regardless of casing", () => {
     expect(
       offerItemsLandWithFulfiller(
-        ethers.getAddress(FULFILLER),
-        FULFILLER.toLowerCase(),
+        getAddress(FULFILLER),
+        FULFILLER.toLowerCase() as Address,
       ),
     ).to.be.true
     expect(
       offerItemsLandWithFulfiller(
-        FULFILLER.toLowerCase(),
-        ethers.getAddress(FULFILLER),
+        FULFILLER.toLowerCase() as Address,
+        getAddress(FULFILLER),
       ),
     ).to.be.true
   })
@@ -290,7 +290,7 @@ describe("offerItemsLandWithFulfiller", () => {
 describe("hasExtraData", () => {
   it("returns false when no extraData is given", () => {
     expect(hasExtraData(undefined)).to.be.false
-    expect(hasExtraData("")).to.be.false
+    expect(hasExtraData("" as Hex)).to.be.false
     expect(hasExtraData("0x")).to.be.false
   })
 
@@ -301,21 +301,21 @@ describe("hasExtraData", () => {
 })
 
 describe("shouldUseBasicFulfill", () => {
-  const ERC20_TOKEN = "0x4444444444444444444444444444444444444444"
+  const ERC20_TOKEN: Address = "0x4444444444444444444444444444444444444444"
 
-  const nativeItem = (amount = "1000"): ConsiderationItem => ({
+  const nativeItem = (amount = 1000n): ConsiderationItem => ({
     itemType: ItemType.NATIVE,
     token: ZERO_ADDR,
-    identifierOrCriteria: "0",
+    identifierOrCriteria: 0n,
     startAmount: amount,
     endAmount: amount,
     recipient: OFFERER,
   })
 
-  const erc20Item = (amount = "10"): ConsiderationItem => ({
+  const erc20Item = (amount = 10n): ConsiderationItem => ({
     itemType: ItemType.ERC20,
     token: ERC20_TOKEN,
-    identifierOrCriteria: "0",
+    identifierOrCriteria: 0n,
     startAmount: amount,
     endAmount: amount,
     recipient: RECIPIENT,
@@ -330,9 +330,18 @@ describe("shouldUseBasicFulfill", () => {
     expect(shouldUseBasicFulfill(listing.parameters, 0n)).to.equal(true)
   })
 
+  it("keeps a contract order off the basic path, whose basicOrderType only fits types 0 to 3", () => {
+    expect(
+      shouldUseBasicFulfill(
+        { ...listing.parameters, orderType: OrderType.CONTRACT },
+        0n,
+      ),
+    ).to.equal(false)
+  })
+
   it("still uses basic fulfill when a tip shares the order's currency", () => {
     expect(
-      shouldUseBasicFulfill(listing.parameters, 0n, [nativeItem("5")]),
+      shouldUseBasicFulfill(listing.parameters, 0n, [nativeItem(5n)]),
     ).to.equal(true)
   })
 
@@ -460,26 +469,26 @@ describe("isOrderFulfillable", () => {
 // Seaport accepts an order while startTime <= block.timestamp < endTime, so an
 // order is expired from the second its endTime is reached.
 describe("hasOrderExpired", () => {
-  const orderEndingAt = (endTime: string): Order => {
+  const orderEndingAt = (endTime: bigint): Order => {
     const order = makeOrder({ offer: [erc721Item()] })
     return { ...order, parameters: { ...order.parameters, endTime } }
   }
 
   it("is false before the endTime", () => {
-    expect(hasOrderExpired(orderEndingAt("1000"), 999)).to.equal(false)
+    expect(hasOrderExpired(orderEndingAt(1000n), 999n)).to.equal(false)
   })
 
   it("is true at the endTime itself", () => {
-    expect(hasOrderExpired(orderEndingAt("1000"), 1000)).to.equal(true)
+    expect(hasOrderExpired(orderEndingAt(1000n), 1000n)).to.equal(true)
   })
 
   it("is true after the endTime", () => {
-    expect(hasOrderExpired(orderEndingAt("1000"), 1001)).to.equal(true)
+    expect(hasOrderExpired(orderEndingAt(1000n), 1001n)).to.equal(true)
   })
 
   it("is false for an order that has not started yet", () => {
-    const order = orderEndingAt("2000")
-    order.parameters.startTime = "1500"
-    expect(hasOrderExpired(order, 1000)).to.equal(false)
+    const order = orderEndingAt(2000n)
+    order.parameters.startTime = 1500n
+    expect(hasOrderExpired(order, 1000n)).to.equal(false)
   })
 })

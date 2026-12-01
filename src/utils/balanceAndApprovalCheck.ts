@@ -1,59 +1,66 @@
-import type { ethers } from "ethers"
-import { type ItemType, MAX_INT } from "../constants"
-import type { InputCriteria, Item, OrderParameters } from "../types"
+import type { Address } from "viem"
+import type { ItemType } from "../constants"
+import { SeaportError } from "../errors"
+import type {
+  InputCriteria,
+  Item,
+  OrderParameters,
+  SeaportConfig,
+} from "../types"
 import { approvedItemAmount } from "./approval"
 import { balanceOf } from "./balance"
 import { getItemToCriteriaMap } from "./criteria"
 import {
   getSummedTokenAndIdentifierAmounts,
   isErc20Item,
-  isErc721Item,
-  isErc1155Item,
   type TimeBasedItemParams,
 } from "./item"
 
 export type BalancesAndApprovals = {
-  token: string
-  identifierOrCriteria: string
+  token: Address
+  identifierOrCriteria: bigint
   balance: bigint
   approvedAmount: bigint
   itemType: ItemType
 }[]
 
 export type InsufficientBalances = {
-  token: string
-  identifierOrCriteria: string
+  token: Address
+  identifierOrCriteria: bigint
   requiredAmount: bigint
   amountHave: bigint
   itemType: ItemType
 }[]
 
 export type InsufficientApprovals = {
-  token: string
-  identifierOrCriteria: string
+  token: Address
+  identifierOrCriteria: bigint
   approvedAmount: bigint
   requiredApprovedAmount: bigint
-  operator: string
+  operator: Address
   itemType: ItemType
 }[]
 
+// The summed amounts are keyed by lowercased token and decimal identifier, see
+// getSummedTokenAndIdentifierAmounts.
 const findBalanceAndApproval = (
   balancesAndApprovals: BalancesAndApprovals,
   token: string,
-  identifierOrCriteria: string,
+  identifierOrCriteria: string | bigint,
 ) => {
+  const identifier = BigInt(identifierOrCriteria)
   const balanceAndApproval = balancesAndApprovals.find(
     ({
       token: checkedToken,
       identifierOrCriteria: checkedIdentifierOrCriteria,
     }) =>
       token.toLowerCase() === checkedToken.toLowerCase() &&
-      checkedIdentifierOrCriteria.toLowerCase() ===
-        identifierOrCriteria.toLowerCase(),
+      checkedIdentifierOrCriteria === identifier,
   )
 
   if (!balanceAndApproval) {
-    throw new Error(
+    throw new SeaportError(
+      "BALANCE_CHECK_FAILED",
       `Checking for balance and approvals for token ${token} id ${identifierOrCriteria} failed`,
     )
   }
@@ -66,50 +73,31 @@ export const getBalancesAndApprovals = async ({
   items,
   criterias,
   operator,
-  provider,
+  publicClient,
 }: {
-  owner: string
+  owner: Address
   items: Item[]
   criterias: InputCriteria[]
-  operator: string
-  provider: ethers.Provider
+  operator: Address
+  publicClient: SeaportConfig["publicClient"]
 }): Promise<BalancesAndApprovals> => {
   const itemToCriteria = getItemToCriteriaMap(items, criterias)
 
   return Promise.all(
     items.map(async item => {
-      let approvedAmount = 0n
-
-      if (isErc721Item(item.itemType) || isErc1155Item(item.itemType)) {
-        approvedAmount = await approvedItemAmount(
-          owner,
-          item,
-          operator,
-          provider,
-          itemToCriteria.get(item),
-        )
-      } else if (isErc20Item(item.itemType)) {
-        approvedAmount = await approvedItemAmount(
-          owner,
-          item,
-          operator,
-          provider,
-        )
-      } else {
-        // If native token, we don't need to check for approvals
-        approvedAmount = MAX_INT
-      }
+      const criteria = itemToCriteria.get(item)
+      // Read together so a client that batches into multicall can send both in
+      // one call. approvedItemAmount answers MAX_INT for the native token,
+      // which needs no approval.
+      const [approvedAmount, balance] = await Promise.all([
+        approvedItemAmount(owner, item, operator, publicClient, criteria),
+        balanceOf(owner, item, publicClient, criteria),
+      ])
 
       return {
         token: item.token,
-        identifierOrCriteria:
-          itemToCriteria.get(item)?.identifier ?? item.identifierOrCriteria,
-        balance: await balanceOf(
-          owner,
-          item,
-          provider,
-          itemToCriteria.get(item),
-        ),
+        identifierOrCriteria: criteria?.identifier ?? item.identifierOrCriteria,
+        balance,
         approvedAmount,
         itemType: item.itemType,
       }
@@ -126,7 +114,7 @@ export const getInsufficientBalanceAndApprovalAmounts = ({
   tokenAndIdentifierAmounts: ReturnType<
     typeof getSummedTokenAndIdentifierAmounts
   >
-  operator: string
+  operator: Address
 }): {
   insufficientBalances: InsufficientBalances
   insufficientApprovals: InsufficientApprovals
@@ -169,7 +157,7 @@ export const getInsufficientBalanceAndApprovalAmounts = ({
           // using it here silently lowercased every approval action's token and
           // broke consumers comparing against a checksummed address.
           token: balanceAndApproval.token,
-          identifierOrCriteria,
+          identifierOrCriteria: BigInt(identifierOrCriteria),
           requiredAmount: amount,
           amountHave: balanceAndApproval[filterKey],
           itemType: balanceAndApproval.itemType,
@@ -200,10 +188,10 @@ export const getInsufficientBalanceAndApprovalAmounts = ({
 
 /**
  * 1. The offerer should have sufficient balance of all offered items.
- * 2. If the order does not indicate proxy utilization, the offerer should have sufficient approvals set
+ * 2. If the order uses no conduit, the offerer should have sufficient approvals set
  *    for the Seaport contract for all offered ERC20, ERC721, and ERC1155 items.
- * 3. If the order does indicate proxy utilization, the offerer should have sufficient approvals set
- *    for their respective proxy contract for all offered ERC20, ERC721, and ERC1155 items.
+ * 3. If the order uses a conduit, the offerer should have sufficient approvals set
+ *    for that conduit for all offered ERC20, ERC721, and ERC1155 items.
  */
 export const validateOfferBalancesAndApprovals = ({
   offer,
@@ -218,7 +206,7 @@ export const validateOfferBalancesAndApprovals = ({
   timeBasedItemParams?: TimeBasedItemParams
   throwOnInsufficientBalances?: boolean
   throwOnInsufficientApprovals?: boolean
-  operator: string
+  operator: Address
 } & Pick<OrderParameters, "offer"> & {
     criterias: InputCriteria[]
   }): InsufficientApprovals => {
@@ -236,13 +224,17 @@ export const validateOfferBalancesAndApprovals = ({
     })
 
   if (throwOnInsufficientBalances && insufficientBalances.length > 0) {
-    throw new Error(
+    throw new SeaportError(
+      "OFFERER_INSUFFICIENT_BALANCE",
       "The offerer does not have the amount needed to create or fulfill.",
     )
   }
 
   if (throwOnInsufficientApprovals && insufficientApprovals.length > 0) {
-    throw new Error("The offerer does not have the sufficient approvals.")
+    throw new SeaportError(
+      "OFFERER_INSUFFICIENT_APPROVAL",
+      "The offerer does not have the sufficient approvals.",
+    )
   }
 
   return insufficientApprovals
@@ -255,16 +247,16 @@ export const validateOfferBalancesAndApprovals = ({
  *    item type that matches the order's offered item type — by way of example, if the fulfilled order offers
  *    an ERC20 item and requires an ERC721 item to the offerer and the same ERC20 item to another recipient,
  *    the fulfiller needs to own the ERC721 item but does not need to own the ERC20 item as it will be sourced from the offerer.
- * 3. If the fulfiller does not elect to utilize a proxy, they need to have sufficient approvals set for the
+ * 3. If the fulfiller uses no conduit, they need to have sufficient approvals set for the
  *    Seaport contract for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order except
  *    for ERC20 items with an item type that matches the order's offered item type.
- * 4. If the fulfiller does elect to utilize a proxy, they need to have sufficient approvals set for their
- *    respective proxy contract for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order
+ * 4. If the fulfiller uses a conduit, they need to have sufficient approvals set for that
+ *    conduit for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order
  *    except for ERC20 items with an item type that matches the order's offered item type.
  * 5. If the fulfilled order specifies Ether (or other native tokens) as consideration items, the fulfiller must
  *    be able to supply the sum total of those items as msg.value.
  *
- * @returns the list of insufficient owner and proxy approvals
+ * @returns the approvals the fulfiller still needs
  */
 export const validateBasicFulfillBalancesAndApprovals = ({
   offer,
@@ -278,8 +270,8 @@ export const validateBasicFulfillBalancesAndApprovals = ({
   offererBalancesAndApprovals: BalancesAndApprovals
   fulfillerBalancesAndApprovals: BalancesAndApprovals
   timeBasedItemParams: TimeBasedItemParams
-  offererOperator: string
-  fulfillerOperator: string
+  offererOperator: Address
+  fulfillerOperator: Address
 } & Pick<OrderParameters, "offer" | "consideration">) => {
   validateOfferBalancesAndApprovals({
     offer,
@@ -309,7 +301,8 @@ export const validateBasicFulfillBalancesAndApprovals = ({
     })
 
   if (insufficientBalances.length > 0) {
-    throw new Error(
+    throw new SeaportError(
+      "FULFILLER_INSUFFICIENT_BALANCE",
       "The fulfiller does not have the balances needed to fulfill.",
     )
   }
@@ -317,22 +310,6 @@ export const validateBasicFulfillBalancesAndApprovals = ({
   return insufficientApprovals
 }
 
-/**
- * When fulfilling a standard order, the following requirements need to be checked to ensure that the order will be fulfillable:
- * 1. Offer checks need to be performed to ensure that the offerer still has sufficient balance and approvals
- * 2. The fulfiller should have sufficient balance of all consideration items after receiving all offered items
- *    — by way of example, if the fulfilled order offers an ERC20 item and requires an ERC721 item to the offerer
- *    and the same ERC20 item to another recipient with an amount less than or equal to the offered amount,
- *    the fulfiller does not need to own the ERC20 item as it will first be received from the offerer.
- * 3. If the fulfiller does not elect to utilize a proxy, they need to have sufficient approvals set for the
- *    Seaport contract for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order.
- * 4. If the fulfiller does elect to utilize a proxy, they need to have sufficient approvals set for their
- *    respective proxy contract for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order.
- * 5. If the fulfilled order specifies Ether (or other native tokens) as consideration items, the fulfiller must
- *    be able to supply the sum total of those items as msg.value.
- *
- * @returns the list of insufficient owner and proxy approvals
- */
 /**
  * Check the fulfiller can cover a whole batch, not just each order in it.
  *
@@ -370,14 +347,15 @@ export const validateCumulativeFulfillerBalances = ({
       const balanceAndApproval = fulfillerBalancesAndApprovals.find(
         entry =>
           entry.token.toLowerCase() === token.toLowerCase() &&
-          entry.identifierOrCriteria === identifierOrCriteria,
+          entry.identifierOrCriteria === BigInt(identifierOrCriteria),
       )
       if (!balanceAndApproval || !isErc20Item(balanceAndApproval.itemType)) {
         continue
       }
       const received = receivedAmounts[token]?.[identifierOrCriteria] ?? 0n
       if (balanceAndApproval.balance + received < required) {
-        throw new Error(
+        throw new SeaportError(
+          "FULFILLER_INSUFFICIENT_BALANCE",
           "The fulfiller does not have the balances needed to fulfill.",
         )
       }
@@ -400,8 +378,8 @@ export const validateCumulativeFulfillerBalances = ({
  */
 export const validateCumulativeOffererBalancesAndApprovals = (
   orders: {
-    offerer: string
-    operator: string
+    offerer: Address
+    operator: Address
     offeredAmounts: Record<string, Record<string, bigint>>
     balancesAndApprovals: BalancesAndApprovals
   }[],
@@ -409,7 +387,7 @@ export const validateCumulativeOffererBalancesAndApprovals = (
   const offerers = new Map<
     string,
     {
-      operator: string
+      operator: Address
       offeredAmounts: Record<string, Record<string, bigint>>
       balancesAndApprovals: BalancesAndApprovals
     }
@@ -449,17 +427,37 @@ export const validateCumulativeOffererBalancesAndApprovals = (
       })
 
     if (insufficientBalances.length > 0) {
-      throw new Error(
+      throw new SeaportError(
+        "OFFERER_INSUFFICIENT_BALANCE",
         "The offerer does not have the amount needed to create or fulfill.",
       )
     }
 
     if (insufficientApprovals.length > 0) {
-      throw new Error("The offerer does not have the sufficient approvals.")
+      throw new SeaportError(
+        "OFFERER_INSUFFICIENT_APPROVAL",
+        "The offerer does not have the sufficient approvals.",
+      )
     }
   }
 }
 
+/**
+ * When fulfilling a standard order, the following requirements need to be checked to ensure that the order will be fulfillable:
+ * 1. Offer checks need to be performed to ensure that the offerer still has sufficient balance and approvals
+ * 2. The fulfiller should have sufficient balance of all consideration items after receiving all offered items
+ *    — by way of example, if the fulfilled order offers an ERC20 item and requires an ERC721 item to the offerer
+ *    and the same ERC20 item to another recipient with an amount less than or equal to the offered amount,
+ *    the fulfiller does not need to own the ERC20 item as it will first be received from the offerer.
+ * 3. If the fulfiller uses no conduit, they need to have sufficient approvals set for the
+ *    Seaport contract for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order.
+ * 4. If the fulfiller uses a conduit, they need to have sufficient approvals set for that
+ *    conduit for all ERC20, ERC721, and ERC1155 consideration items on the fulfilled order.
+ * 5. If the fulfilled order specifies Ether (or other native tokens) as consideration items, the fulfiller must
+ *    be able to supply the sum total of those items as msg.value.
+ *
+ * @returns the approvals the fulfiller still needs
+ */
 export const validateStandardFulfillBalancesAndApprovals = ({
   offer,
   consideration,
@@ -477,8 +475,8 @@ export const validateStandardFulfillBalancesAndApprovals = ({
   offererBalancesAndApprovals: BalancesAndApprovals
   fulfillerBalancesAndApprovals: BalancesAndApprovals
   timeBasedItemParams: TimeBasedItemParams
-  offererOperator: string
-  fulfillerOperator: string
+  offererOperator: Address
+  fulfillerOperator: Address
   offerItemsGoToFulfiller?: boolean
 }) => {
   validateOfferBalancesAndApprovals({
@@ -521,7 +519,8 @@ export const validateStandardFulfillBalancesAndApprovals = ({
     })
 
   if (insufficientBalances.length > 0) {
-    throw new Error(
+    throw new SeaportError(
+      "FULFILLER_INSUFFICIENT_BALANCE",
       "The fulfiller does not have the balances needed to fulfill.",
     )
   }

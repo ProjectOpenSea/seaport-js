@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { expect } from "chai"
+import * as seaportAbis from "../src/abi"
 import * as seaportJs from "../src/index"
 
 /**
@@ -41,7 +42,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const SRC = join(ROOT, "src")
 
 /** Generated output that lives under src/ but is not hand-written source. */
-const GENERATED_DIRS = new Set(["abi", "typechain-types"])
+const GENERATED_DIRS = new Set(["abi"])
 
 /**
  * Read a file with its line endings normalised.
@@ -270,5 +271,52 @@ describe("public exports", () => {
     expect(seaportJs.ItemType.ERC20).to.eq(1)
     expect(seaportJs.ItemType.ERC721).to.eq(2)
     expect(seaportJs.ItemType.ERC1155).to.eq(3)
+  })
+
+  it("exports from the root what consumers deep-imported from lib/ in 5.x", () => {
+    // @opensea/sdk and opensea-js imported these from lib/constants,
+    // lib/utils/item and lib/utils/order, which 6.0 no longer ships.
+    for (const name of [
+      "Seaport",
+      "ItemType",
+      "OrderType",
+      "CROSS_CHAIN_SEAPORT_V1_6_ADDRESS",
+      "OPENSEA_CONDUIT_KEY",
+      "OPENSEA_CONDUIT_ADDRESS",
+      "isCurrencyItem",
+      "generateRandomSalt",
+      "getMaximumSizeForOrder",
+      "getOrderHash",
+      "orderToJson",
+      "orderFromJson",
+    ]) {
+      expect(publicExports.has(name), name).to.be.true
+    }
+  })
+
+  it("exposes the ABIs from the abi entry point", () => {
+    expect(Object.keys(seaportAbis).sort()).to.deep.equal([
+      "conduitAbi",
+      "conduitControllerAbi",
+      "domainRegistryAbi",
+      "erc1155Abi",
+      "erc20Abi",
+      "erc721Abi",
+      "seaportAbi",
+    ])
+    const seaportFunctions = seaportAbis.seaportAbi
+      .filter(item => item.type === "function")
+      .map(item => item.name)
+    expect(seaportFunctions).to.include.members([
+      "fulfillBasicOrder",
+      "fulfillAdvancedOrder",
+      "fulfillAvailableAdvancedOrders",
+      "matchAdvancedOrders",
+      "cancel",
+      "validate",
+      "incrementCounter",
+      "getOrderStatus",
+      "getCounter",
+    ])
   })
 })

@@ -2,7 +2,7 @@ node_modules
 .env
 coverage
 coverage.json
-/test/typechain-types
+/test/utils/artifacts.ts
 lib
 yarn.lock
 

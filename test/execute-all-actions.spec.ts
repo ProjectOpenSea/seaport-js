@@ -1,6 +1,5 @@
 import { expect } from "chai"
-import type { JsonRpcSigner } from "ethers"
-import { parseEther } from "ethers"
+import { type Address, parseEther } from "viem"
 import { ItemType } from "../src/constants"
 import type { CreateOrderInput } from "../src/types"
 import { describeWithFixture } from "./utils/setup"
@@ -8,124 +7,122 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user I want to wait on the transaction a fulfillment sends",
   fixture => {
-    let offerer: JsonRpcSigner
-    let fulfiller: JsonRpcSigner
+    let offerer: Address
+    let fulfiller: Address
 
     const price = parseEther("1")
 
     beforeEach(async () => {
-      const { ethers } = fixture
-      ;[offerer, , fulfiller] = await ethers.getSigners()
+      ;[offerer, , fulfiller] = fixture.accounts
     })
 
-    const erc721Listing = async (nftId: string): Promise<CreateOrderInput> => ({
-      startTime: "0",
+    const erc721Listing = (nftId: bigint): CreateOrderInput => ({
+      startTime: 0n,
       offer: [
         {
           itemType: ItemType.ERC721,
-          token: await fixture.testErc721.getAddress(),
+          token: fixture.testErc721.address,
           identifier: nftId,
         },
       ],
-      consideration: [
-        { amount: price.toString(), recipient: await offerer.getAddress() },
-      ],
+      consideration: [{ amount: price, recipient: offerer }],
     })
 
     it("hands back a sent transaction from the basic route", async () => {
-      const { seaport, testErc721 } = fixture
-      const nftId = "1"
-      await testErc721.mint(await offerer.getAddress(), nftId)
+      const { seaport, publicClient, testErc721 } = fixture
+      const nftId = 1n
+      await testErc721.write.mint([offerer, nftId])
 
       const order = await (
-        await seaport.createOrder(await erc721Listing(nftId))
+        await seaport.createOrder(erc721Listing(nftId), { account: offerer })
       ).executeAllActions()
 
       const { executeAllActions } = await seaport.fulfillOrder({
         order,
-        accountAddress: await fulfiller.getAddress(),
+        account: fulfiller,
       })
 
-      const transaction = await executeAllActions()
-      const receipt = await transaction.wait()
+      const hash = await executeAllActions()
+      const receipt = await publicClient.waitForTransactionReceipt({ hash })
 
-      expect(transaction.hash).to.match(/^0x[0-9a-f]{64}$/)
-      expect(receipt?.status).to.eq(1)
-      expect(await testErc721.ownerOf(nftId)).to.eq(
-        await fulfiller.getAddress(),
-      )
+      expect(hash).to.match(/^0x[0-9a-f]{64}$/)
+      expect(receipt.status).to.eq("success")
+      expect(await testErc721.read.ownerOf([nftId])).to.eq(fulfiller)
     })
 
     it("hands back a sent transaction from the advanced route", async () => {
-      const { seaport, testErc1155 } = fixture
-      const nftId = "1"
-      await testErc1155.mint(await offerer.getAddress(), nftId, 10)
+      const { seaport, publicClient, testErc1155 } = fixture
+      const nftId = 1n
+      await testErc1155.write.mint([offerer, nftId, 10n])
 
       const order = await (
-        await seaport.createOrder({
-          startTime: "0",
-          allowPartialFills: true,
-          offer: [
-            {
-              itemType: ItemType.ERC1155,
-              token: await testErc1155.getAddress(),
-              identifier: nftId,
-              amount: "10",
-            },
-          ],
-          consideration: [
-            {
-              amount: parseEther("10").toString(),
-              recipient: await offerer.getAddress(),
-            },
-          ],
-        })
+        await seaport.createOrder(
+          {
+            startTime: 0n,
+            allowPartialFills: true,
+            offer: [
+              {
+                itemType: ItemType.ERC1155,
+                token: testErc1155.address,
+                identifier: nftId,
+                amount: 10n,
+              },
+            ],
+            consideration: [
+              {
+                amount: parseEther("10"),
+                recipient: offerer,
+              },
+            ],
+          },
+          { account: offerer },
+        )
       ).executeAllActions()
 
       const { executeAllActions } = await seaport.fulfillOrder({
         order,
-        unitsToFill: 4,
-        accountAddress: await fulfiller.getAddress(),
+        unitsToFill: 4n,
+        account: fulfiller,
       })
 
-      const receipt = await (await executeAllActions()).wait()
+      const receipt = await publicClient.waitForTransactionReceipt({
+        hash: await executeAllActions(),
+      })
 
-      expect(receipt?.status).to.eq(1)
-      expect(
-        await testErc1155.balanceOf(await fulfiller.getAddress(), nftId),
-      ).to.eq(4n)
+      expect(receipt.status).to.eq("success")
+      expect(await testErc1155.read.balanceOf([fulfiller, nftId])).to.eq(4n)
     })
 
     it("hands back a sent transaction from a batch fulfillment", async () => {
-      const { seaport, testErc721 } = fixture
-      const first = "1"
-      const second = "2"
-      await testErc721.mint(await offerer.getAddress(), first)
-      await testErc721.mint(await offerer.getAddress(), second)
+      const { seaport, publicClient, testErc721 } = fixture
+      const first = 1n
+      const second = 2n
+      await testErc721.write.mint([offerer, first])
+      await testErc721.write.mint([offerer, second])
 
       const orders = []
       for (const nftId of [first, second]) {
         orders.push(
           await (
-            await seaport.createOrder(await erc721Listing(nftId))
+            await seaport.createOrder(erc721Listing(nftId), {
+              account: offerer,
+            })
           ).executeAllActions(),
         )
       }
 
       const { executeAllActions } = await seaport.fulfillOrders({
         fulfillOrderDetails: orders.map(order => ({ order })),
-        accountAddress: await fulfiller.getAddress(),
+        account: fulfiller,
       })
 
-      const receipt = await (await executeAllActions()).wait()
+      const receipt = await publicClient.waitForTransactionReceipt({
+        hash: await executeAllActions(),
+      })
 
-      expect(receipt?.status).to.eq(1)
-      expect(await testErc721.ownerOf(first)).to.eq(
-        await fulfiller.getAddress(),
-      )
-      expect(await testErc721.ownerOf(second)).to.eq(
-        await fulfiller.getAddress(),
-      )
+      expect(receipt.status).to.eq("success")
+      expect(await testErc721.read.ownerOf([first])).to.eq(fulfiller)
+      expect(await testErc721.read.ownerOf([second])).to.eq(fulfiller)
     })
   },
 )

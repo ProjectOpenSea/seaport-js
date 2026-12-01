@@ -1,60 +1,44 @@
-import { getAddress, JsonRpcProvider, type JsonRpcSigner } from "ethers"
 import {
-  Conduit__factory,
-  ConduitController__factory,
-  DomainRegistry__factory,
-  Seaport__factory,
-  TestERC20__factory,
-  TestERC20USDC__factory,
-  TestERC721__factory,
-  TestERC1155__factory,
-  TestERC1271TwoOwnerWallet__factory,
-  TestERC1271Wallet__factory,
-  TestERC1271WrappedWallet__factory,
-  TestExtraDataZone__factory,
-} from "../typechain-types"
-
-const FACTORIES = {
-  Seaport: Seaport__factory,
-  Conduit: Conduit__factory,
-  ConduitController: ConduitController__factory,
-  DomainRegistry: DomainRegistry__factory,
-  TestERC20: TestERC20__factory,
-  TestERC20USDC: TestERC20USDC__factory,
-  TestERC721: TestERC721__factory,
-  TestERC1155: TestERC1155__factory,
-  TestERC1271Wallet: TestERC1271Wallet__factory,
-  TestERC1271TwoOwnerWallet: TestERC1271TwoOwnerWallet__factory,
-  TestERC1271WrappedWallet: TestERC1271WrappedWallet__factory,
-  TestExtraDataZone: TestExtraDataZone__factory,
-}
-
-export type ContractName = keyof typeof FACTORIES
-export type ContractFactoryFor<N extends ContractName> = InstanceType<
-  (typeof FACTORIES)[N]
->
+  type Abi,
+  type Account,
+  type Address,
+  type Chain,
+  createPublicClient,
+  createTestClient,
+  createWalletClient,
+  defineChain,
+  getAddress,
+  type Hex,
+  http,
+  type PublicClient,
+  type TestClient,
+  type Transport,
+  type WalletClient,
+} from "viem"
 
 /**
- * The slice of Hardhat's `ethers` helper the suite used, backed by a plain
- * JsonRpcProvider talking to anvil.
+ * viem clients talking to the anvil node mocha's global setup started (see
+ * anvil.ts), or to the node in SEAPORT_JS_RPC_URL.
  */
-export type TestEthers = {
-  provider: JsonRpcProvider
-  getSigners: () => Promise<JsonRpcSigner[]>
-  getSigner: (address: string) => Promise<JsonRpcSigner>
-  /** Factory for a compiled contract, deploying from the first account. */
-  getContractFactory: <N extends ContractName>(
-    name: N,
-    signer?: JsonRpcSigner,
-  ) => Promise<ContractFactoryFor<N>>
-  getAddress: typeof getAddress
+export type TestChain = {
+  chain: Chain
+  publicClient: PublicClient<Transport, Chain>
+  /** Sends from `accounts[0]` unless a call passes another `account`. */
+  walletClient: WalletClient<Transport, Chain, Account>
+  testClient: TestClient<"anvil", Transport, Chain>
+  /** The node's unlocked accounts. */
+  accounts: Address[]
+  /** Deploys a contract and waits for it, from `accounts[0]` unless `account` is given. */
+  deploy: (
+    artifact: { abi: Abi; bytecode: Hex },
+    args?: readonly unknown[],
+    account?: Address,
+  ) => Promise<Address>
 }
 
-let cached: TestEthers | undefined
+let cached: Promise<TestChain> | undefined
 
-export const getTestEthers = (): TestEthers => {
-  if (cached) return cached
-
+const connect = async (): Promise<TestChain> => {
   const url = process.env.SEAPORT_JS_RPC_URL
   if (!url) {
     throw new Error(
@@ -62,41 +46,83 @@ export const getTestEthers = (): TestEthers => {
     )
   }
 
-  // The network is detected once, so a node supplied through
-  // SEAPORT_JS_RPC_URL signs with its own chain id. The node npm test starts
-  // reports 1.
-  const provider = new JsonRpcProvider(url, undefined, {
-    staticNetwork: true,
-    // Tests revert the chain between cases, so a cached block or balance from
-    // the previous case would be wrong.
-    cacheTimeout: -1,
-    pollingInterval: 50,
-    // Every call is sequential in a test, so batching only adds its 10ms
-    // stall to each request.
-    batchMaxCount: 1,
+  // Every call in a test is sequential, so batching would only add latency.
+  const rpc = http(url, { batch: false })
+
+  // Anvil answers eth_sendTransaction before it has mined the transaction, so
+  // a test that sends and then reads state can read the old state. Hold the
+  // answer until the receipt exists, which is what the suite assumes (and what
+  // Hardhat did). Library code waits for receipts on its own regardless.
+  const transport: Transport = options => {
+    const inner = rpc(options)
+    const request = (async (args: Parameters<typeof inner.request>[0]) => {
+      const result = await inner.request(args)
+      if (
+        args.method === "eth_sendTransaction" ||
+        args.method === "eth_sendRawTransaction"
+      ) {
+        while (
+          !(await inner.request({
+            method: "eth_getTransactionReceipt",
+            params: [result as Hex],
+          }))
+        ) {
+          await new Promise(resolve => setTimeout(resolve, 5))
+        }
+      }
+      return result
+    }) as typeof inner.request
+    return { ...inner, request }
+  }
+
+  const chainId = await createPublicClient({ transport }).getChainId()
+  const chain = defineChain({
+    id: chainId,
+    name: "anvil",
+    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: { default: { http: [url] } },
   })
 
-  let signers: Promise<JsonRpcSigner[]> | undefined
-  const getSigners = () => {
-    signers ??= provider
-      .listAccounts()
-      .then(accounts =>
-        accounts.length > 0
-          ? accounts
-          : Promise.reject(new Error("the node exposes no unlocked accounts")),
-      )
-    return signers
+  const publicClient = createPublicClient({
+    chain,
+    transport,
+    // Tests revert the chain between cases, so a cached block number would be
+    // wrong, and receipts arrive as soon as anvil mines.
+    cacheTime: 0,
+    pollingInterval: 50,
+  })
+  const testClient = createTestClient({ chain, mode: "anvil", transport })
+
+  const accounts = await createWalletClient({ chain, transport }).getAddresses()
+  if (accounts.length === 0) {
+    throw new Error("the node exposes no unlocked accounts")
   }
 
-  cached = {
-    provider,
-    getSigners,
-    getSigner: address => provider.getSigner(address),
-    getContractFactory: async (name, signer) => {
-      const runner = signer ?? (await getSigners())[0]
-      return new FACTORIES[name](runner) as ContractFactoryFor<typeof name>
-    },
-    getAddress,
+  const walletClient = createWalletClient({
+    chain,
+    transport,
+    account: accounts[0],
+  })
+
+  const deploy: TestChain["deploy"] = async (artifact, args = [], account) => {
+    const hash = await walletClient.deployContract({
+      abi: artifact.abi,
+      bytecode: artifact.bytecode,
+      args: args as unknown[],
+      account: account ?? accounts[0],
+    })
+    const { contractAddress, status } =
+      await publicClient.waitForTransactionReceipt({ hash })
+    if (status !== "success" || !contractAddress) {
+      throw new Error(`deployment ${hash} failed`)
+    }
+    return getAddress(contractAddress)
   }
+
+  return { chain, publicClient, walletClient, testClient, accounts, deploy }
+}
+
+export const getTestChain = (): Promise<TestChain> => {
+  cached ??= connect()
   return cached
 }

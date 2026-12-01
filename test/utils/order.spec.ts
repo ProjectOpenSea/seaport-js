@@ -1,4 +1,5 @@
 import { expect } from "chai"
+import { hexToBigInt, numberToHex } from "viem"
 import { ItemType, OrderType } from "../../src/constants"
 import type {
   ConsiderationItem,
@@ -22,10 +23,10 @@ import { getTagFromDomain } from "../../src/utils/usecase"
 // above 100% (10000 bp) makes the deduction larger than the item amount, leaving
 // a negative consideration amount that later fails opaquely at ABI-encode time.
 describe("deductFees fee-basisPoints bound", () => {
-  const currencyItem = (amount: string): ConsiderationItem => ({
+  const currencyItem = (amount: bigint): ConsiderationItem => ({
     itemType: ItemType.ERC20,
     token: "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
-    identifierOrCriteria: "0",
+    identifierOrCriteria: 0n,
     startAmount: amount,
     endAmount: amount,
     recipient: "0x0000000000000000000000000000000000000000",
@@ -33,7 +34,7 @@ describe("deductFees fee-basisPoints bound", () => {
 
   it("deducts a normal fee without altering the item below zero", () => {
     const [item] = deductFees(
-      [currencyItem("100")],
+      [currencyItem(100n)],
       [
         {
           recipient: "0x0000000000000000000000000000000000000001",
@@ -41,13 +42,13 @@ describe("deductFees fee-basisPoints bound", () => {
         },
       ],
     )
-    expect(item.startAmount).to.eq("98")
-    expect(item.endAmount).to.eq("98")
+    expect(item.startAmount).to.eq(98n)
+    expect(item.endAmount).to.eq(98n)
   })
 
   it("allows a total of exactly 100% (item amount becomes zero, not negative)", () => {
     const [item] = deductFees(
-      [currencyItem("100")],
+      [currencyItem(100n)],
       [
         {
           recipient: "0x0000000000000000000000000000000000000001",
@@ -55,14 +56,14 @@ describe("deductFees fee-basisPoints bound", () => {
         },
       ],
     )
-    expect(item.startAmount).to.eq("0")
-    expect(item.endAmount).to.eq("0")
+    expect(item.startAmount).to.eq(0n)
+    expect(item.endAmount).to.eq(0n)
   })
 
   it("throws a clear error when total fee basisPoints exceed 100%", () => {
     expect(() =>
       deductFees(
-        [currencyItem("100")],
+        [currencyItem(100n)],
         [
           {
             recipient: "0x0000000000000000000000000000000000000001",
@@ -80,7 +81,7 @@ describe("deductFees fee-basisPoints bound", () => {
   it("throws for a single fee above 100% rather than emitting a negative amount", () => {
     expect(() =>
       deductFees(
-        [currencyItem("100")],
+        [currencyItem(100n)],
         [
           {
             recipient: "0x0000000000000000000000000000000000000001",
@@ -96,7 +97,7 @@ describe("deductFees fee-basisPoints bound", () => {
   it("rejects negative fee basisPoints", () => {
     expect(() =>
       deductFees(
-        [currencyItem("100")],
+        [currencyItem(100n)],
         [
           {
             recipient: "0x0000000000000000000000000000000000000001",
@@ -112,7 +113,7 @@ describe("deductFees fee-basisPoints bound", () => {
   it("rejects fractional fee basisPoints", () => {
     expect(() =>
       deductFees(
-        [currencyItem("100")],
+        [currencyItem(100n)],
         [
           {
             recipient: "0x0000000000000000000000000000000000000001",
@@ -140,29 +141,29 @@ describe("freezeOrderComponents", () => {
       {
         itemType: ItemType.ERC721,
         token: "0x0000000000000000000000000000000000000002",
-        identifierOrCriteria: "1",
-        startAmount: "1",
-        endAmount: "1",
+        identifierOrCriteria: 1n,
+        startAmount: 1n,
+        endAmount: 1n,
       },
     ],
     consideration: [
       {
         itemType: ItemType.NATIVE,
         token: "0x0000000000000000000000000000000000000000",
-        identifierOrCriteria: "0",
-        startAmount: "100",
-        endAmount: "100",
+        identifierOrCriteria: 0n,
+        startAmount: 100n,
+        endAmount: 100n,
         recipient: "0x0000000000000000000000000000000000000003",
       },
     ],
     orderType: OrderType.FULL_OPEN,
-    startTime: "0",
-    endTime: "999999",
+    startTime: 0n,
+    endTime: 999999n,
     zoneHash: `0x${"00".repeat(32)}`,
-    salt: "1",
-    totalOriginalConsiderationItems: "1",
+    salt: 1n,
+    totalOriginalConsiderationItems: 1n,
     conduitKey: `0x${"00".repeat(32)}`,
-    counter: "0",
+    counter: 0n,
   })
 
   it("returns the same object reference rather than a clone", () => {
@@ -174,7 +175,7 @@ describe("freezeOrderComponents", () => {
     const frozen = freezeOrderComponents(orderComponents())
     expect(Object.isFrozen(frozen)).to.be.true
     expect(() => {
-      frozen.salt = "2"
+      frozen.salt = 2n
     }).to.throw(TypeError)
   })
 
@@ -183,7 +184,7 @@ describe("freezeOrderComponents", () => {
     expect(Object.isFrozen(frozen.offer)).to.be.true
     expect(Object.isFrozen(frozen.offer[0])).to.be.true
     expect(() => {
-      frozen.offer[0].startAmount = "999"
+      frozen.offer[0].startAmount = 999n
     }).to.throw(TypeError)
   })
 
@@ -221,26 +222,33 @@ describe("generateRandomSalt domain tag", () => {
   it("keeps the tag readable for a domain hashing to a leading zero byte", () => {
     for (const domain of zeroLeadingDomains) {
       const tag = tagOf(domain)
-      expect(tag.slice(0, 2), `${domain} should lead with a zero byte`).to.eq(
+      expect(tag.slice(2, 4), `${domain} should lead with a zero byte`).to.eq(
         "00",
       )
 
-      const salt = generateRandomSalt(domain)
-      expect(salt.slice(2, 10), `tag for ${domain}`).to.eq(tag)
+      const salt = numberToHex(generateRandomSalt(domain), { size: 32 })
+      expect(salt.slice(0, 10), `tag for ${domain}`).to.eq(tag)
     }
   })
 
-  it("emits a full 32-byte salt regardless of the domain", () => {
+  it("lays out a salt as tag, twenty zero bytes, then eight random bytes", () => {
     for (const domain of [...zeroLeadingDomains, "opensea.io", "gem.xyz"]) {
-      expect(generateRandomSalt(domain)).to.match(/^0x[0-9a-f]{64}$/)
+      const salt = generateRandomSalt(domain)
+      // Fits in a uint256, with the tag in the top four bytes.
+      expect(salt < 2n ** 256n).to.be.true
+      expect(BigInt(salt >> 224n)).to.eq(BigInt(tagOf(domain)))
+      // The twenty bytes between the tag and the random tail are zero.
+      expect((salt >> 64n) & ((1n << 160n) - 1n)).to.eq(0n)
     }
   })
 
   it("still tags an ordinary domain and pads when no domain is given", () => {
-    expect(generateRandomSalt("opensea.io").slice(2, 10)).to.eq(
-      tagOf("opensea.io"),
+    expect(
+      numberToHex(generateRandomSalt("opensea.io"), { size: 32 }).slice(0, 10),
+    ).to.eq(tagOf("opensea.io"))
+    expect(numberToHex(generateRandomSalt(), { size: 32 })).to.match(
+      /^0x0{48}[0-9a-f]{16}$/,
     )
-    expect(generateRandomSalt()).to.match(/^0x0{48}[0-9a-f]{16}$/)
   })
 })
 
@@ -255,8 +263,15 @@ describe("generateRandomSalt without Node globals", () => {
     // @ts-expect-error deleting a Node global to stand in for a browser bundle
     delete globalThis.Buffer
     try {
-      expect(generateRandomSalt()).to.match(/^0x0{48}[0-9a-f]{16}$/)
-      expect(generateRandomSalt("opensea.io")).to.match(/^0x[0-9a-f]{64}$/)
+      expect(numberToHex(generateRandomSalt(), { size: 32 })).to.match(
+        /^0x0{48}[0-9a-f]{16}$/,
+      )
+      expect(
+        numberToHex(generateRandomSalt("opensea.io"), { size: 32 }).slice(
+          0,
+          10,
+        ),
+      ).to.eq(getTagFromDomain("opensea.io"))
     } finally {
       globalThis.Buffer = originalBuffer
     }
@@ -280,14 +295,14 @@ describe("mapInputItemToOfferItem", () => {
       mapInputItemToOfferItem({
         itemType: ItemType.ERC721,
         token,
-        identifier: "42",
+        identifier: 42n,
       }),
     ).to.deep.equal({
       itemType: ItemType.ERC721,
       token,
-      identifierOrCriteria: "42",
-      startAmount: "1",
-      endAmount: "1",
+      identifierOrCriteria: 42n,
+      startAmount: 1n,
+      endAmount: 1n,
     })
   })
 
@@ -296,15 +311,15 @@ describe("mapInputItemToOfferItem", () => {
       mapInputItemToOfferItem({
         itemType: ItemType.ERC1155,
         token,
-        identifier: "7",
-        amount: "5",
+        identifier: 7n,
+        amount: 5n,
       }),
     ).to.deep.equal({
       itemType: ItemType.ERC1155,
       token,
-      identifierOrCriteria: "7",
-      startAmount: "5",
-      endAmount: "5",
+      identifierOrCriteria: 7n,
+      startAmount: 5n,
+      endAmount: 5n,
     })
   })
 
@@ -312,12 +327,12 @@ describe("mapInputItemToOfferItem", () => {
     const offerItem = mapInputItemToOfferItem({
       itemType: ItemType.ERC1155,
       token,
-      identifier: "7",
-      amount: "5",
-      endAmount: "10",
+      identifier: 7n,
+      amount: 5n,
+      endAmount: 10n,
     })
-    expect(offerItem.startAmount).to.eq("5")
-    expect(offerItem.endAmount).to.eq("10")
+    expect(offerItem.startAmount).to.eq(5n)
+    expect(offerItem.endAmount).to.eq(10n)
   })
 
   it("maps an ERC721 criteria item given an explicit merkle root", () => {
@@ -325,14 +340,14 @@ describe("mapInputItemToOfferItem", () => {
       mapInputItemToOfferItem({
         itemType: ItemType.ERC721,
         token,
-        criteria: "123",
+        criteria: numberToHex(123n, { size: 32 }),
       }),
     ).to.deep.equal({
       itemType: ItemType.ERC721_WITH_CRITERIA,
       token,
-      identifierOrCriteria: "123",
-      startAmount: "1",
-      endAmount: "1",
+      identifierOrCriteria: 123n,
+      startAmount: 1n,
+      endAmount: 1n,
     })
   })
 
@@ -341,20 +356,20 @@ describe("mapInputItemToOfferItem", () => {
       mapInputItemToOfferItem({
         itemType: ItemType.ERC1155,
         token,
-        amount: "2",
-        criteria: "456",
+        amount: 2n,
+        criteria: numberToHex(456n, { size: 32 }),
       }),
     ).to.deep.equal({
       itemType: ItemType.ERC1155_WITH_CRITERIA,
       token,
-      identifierOrCriteria: "456",
-      startAmount: "2",
-      endAmount: "2",
+      identifierOrCriteria: 456n,
+      startAmount: 2n,
+      endAmount: 2n,
     })
   })
 
   it("derives the merkle root from identifiers for a criteria item", () => {
-    const identifiers = ["1", "2", "3"]
+    const identifiers = [1n, 2n, 3n]
     const offerItem = mapInputItemToOfferItem({
       itemType: ItemType.ERC721,
       token,
@@ -362,44 +377,44 @@ describe("mapInputItemToOfferItem", () => {
     })
     expect(offerItem.itemType).to.eq(ItemType.ERC721_WITH_CRITERIA)
     expect(offerItem.identifierOrCriteria).to.eq(
-      new MerkleTree(identifiers).getRoot(),
+      hexToBigInt(new MerkleTree(identifiers).getRoot()),
     )
   })
 
   it("maps a currency item with a token to ERC20", () => {
-    expect(mapInputItemToOfferItem({ token, amount: "1000" })).to.deep.equal({
+    expect(mapInputItemToOfferItem({ token, amount: 1000n })).to.deep.equal({
       itemType: ItemType.ERC20,
       token,
-      identifierOrCriteria: "0",
-      startAmount: "1000",
-      endAmount: "1000",
+      identifierOrCriteria: 0n,
+      startAmount: 1000n,
+      endAmount: 1000n,
     })
   })
 
   it("maps a currency item without a token to native", () => {
-    expect(mapInputItemToOfferItem({ amount: "1000" })).to.deep.equal({
+    expect(mapInputItemToOfferItem({ amount: 1000n })).to.deep.equal({
       itemType: ItemType.NATIVE,
       token: ZERO,
-      identifierOrCriteria: "0",
-      startAmount: "1000",
-      endAmount: "1000",
+      identifierOrCriteria: 0n,
+      startAmount: 1000n,
+      endAmount: 1000n,
     })
   })
 
   it("treats the zero-address token as native, not ERC20", () => {
     expect(
-      mapInputItemToOfferItem({ token: ZERO, amount: "1000" }).itemType,
+      mapInputItemToOfferItem({ token: ZERO, amount: 1000n }).itemType,
     ).to.eq(ItemType.NATIVE)
   })
 
   it("preserves a descending currency end amount", () => {
     const offerItem = mapInputItemToOfferItem({
       token,
-      amount: "1000",
-      endAmount: "900",
+      amount: 1000n,
+      endAmount: 900n,
     })
-    expect(offerItem.startAmount).to.eq("1000")
-    expect(offerItem.endAmount).to.eq("900")
+    expect(offerItem.startAmount).to.eq(1000n)
+    expect(offerItem.endAmount).to.eq(900n)
   })
 })
 
@@ -415,10 +430,10 @@ describe("mapInputItemToOfferItem", () => {
 describe("mapTipAmountsFromUnitsToFill zero-totalSize resolution", () => {
   const token = "0x0000000000000000000000000000000000000005"
 
-  const tip = (amount: string): ConsiderationItem => ({
+  const tip = (amount: bigint): ConsiderationItem => ({
     itemType: ItemType.ERC20,
     token,
-    identifierOrCriteria: "0",
+    identifierOrCriteria: 0n,
     startAmount: amount,
     endAmount: amount,
     recipient: "0x0000000000000000000000000000000000000001",
@@ -429,22 +444,22 @@ describe("mapTipAmountsFromUnitsToFill zero-totalSize resolution", () => {
       offerer: "0x0000000000000000000000000000000000000002",
       zone: "0x0000000000000000000000000000000000000000",
       orderType: OrderType.FULL_OPEN,
-      startTime: "0",
-      endTime: "0",
+      startTime: 0n,
+      endTime: 0n,
       zoneHash:
         "0x0000000000000000000000000000000000000000000000000000000000000",
-      salt: "0",
+      salt: 0n,
       offer: [
         {
           itemType: ItemType.ERC1155,
           token,
-          identifierOrCriteria: "1",
-          startAmount: maxSize.toString(),
-          endAmount: maxSize.toString(),
+          identifierOrCriteria: 1n,
+          startAmount: maxSize,
+          endAmount: maxSize,
         },
       ],
       consideration: [],
-      totalOriginalConsiderationItems: "0",
+      totalOriginalConsiderationItems: 0n,
       conduitKey:
         "0x0000000000000000000000000000000000000000000000000000000000000",
     }
@@ -452,7 +467,7 @@ describe("mapTipAmountsFromUnitsToFill zero-totalSize resolution", () => {
   }
 
   it("throws given a raw totalSize of 0, which is why fulfillStandardOrder resolves it first", () => {
-    expect(() => mapTipAmountsFromUnitsToFill([tip("100")], 1n, 0n)).to.throw()
+    expect(() => mapTipAmountsFromUnitsToFill([tip(100n)], 1n, 0n)).to.throw()
   })
 
   it("scales the tip by the order's maximum size once totalSize is resolved away from 0", () => {
@@ -461,13 +476,13 @@ describe("mapTipAmountsFromUnitsToFill zero-totalSize resolution", () => {
     expect(resolvedTotalSize).to.eq(50n)
 
     const [adjustedTip] = mapTipAmountsFromUnitsToFill(
-      [tip("100")],
+      [tip(100n)],
       25n,
       resolvedTotalSize,
     )
     // unitsToFill (25) is half of the resolved totalSize (50), so the tip
     // should be scaled to half its original amount.
-    expect(adjustedTip.startAmount).to.eq("50")
-    expect(adjustedTip.endAmount).to.eq("50")
+    expect(adjustedTip.startAmount).to.eq(50n)
+    expect(adjustedTip.endAmount).to.eq(50n)
   })
 })

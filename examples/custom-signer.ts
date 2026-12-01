@@ -1,16 +1,21 @@
-// Signs with a key you hold. The signer must be connected to a provider.
+// Signs with a private key you hold, sending through a JSON-RPC endpoint.
 import { Seaport } from "@opensea/seaport-js"
-import { ethers } from "ethers"
+import { createPublicClient, createWalletClient, type Hex, http } from "viem"
+import { privateKeyToAccount } from "viem/accounts"
+import { mainnet } from "viem/chains"
 
-const provider = new ethers.JsonRpcProvider(
-  "https://<network>.g.alchemy.com/v2/YOUR-API-KEY",
-)
-
-const privateKey = process.env.PRIVATE_KEY
+const privateKey = process.env.PRIVATE_KEY as Hex | undefined
 if (!privateKey) {
   throw new Error("Set PRIVATE_KEY")
 }
 
-const signer = new ethers.Wallet(privateKey, provider)
+const transport = http("https://<network>.g.alchemy.com/v2/YOUR-API-KEY")
 
-export const seaport = new Seaport(signer)
+export const seaport = new Seaport({
+  publicClient: createPublicClient({ chain: mainnet, transport }),
+  walletClient: createWalletClient({
+    chain: mainnet,
+    transport,
+    account: privateKeyToAccount(privateKey),
+  }),
+})

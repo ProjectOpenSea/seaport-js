@@ -1,13 +1,13 @@
-import {
-  type Provider,
-  type TypedDataDomain,
-  TypedDataEncoder,
-  type TypedDataField,
-  Wallet,
-} from "ethers"
+import { type Hex, hashTypedData, type LocalAccount } from "viem"
+import { privateKeyToAccount, sign, toAccount } from "viem/accounts"
+
+export type WrappedDigestAccount = LocalAccount & {
+  /** The last signature returned, after `transform`. */
+  readonly lastSignature?: Hex
+}
 
 /**
- * A signer standing in for a contract wallet's owner key.
+ * An account standing in for a contract wallet's owner key.
  *
  * A contract wallet does not sign the EIP-712 digest itself. Its owner signs a
  * hash the wallet derives from that digest, and the result is still a plain
@@ -16,34 +16,36 @@ import {
  * produce the other shapes such a wallet can return, like a Safe eth_sign
  * signature whose v is 31 or 32, or a second owner's signature over the same
  * wrapped digest appended to it.
+ *
+ * Pass it as the `account` of a Seaport call (or of the wallet client); viem
+ * signs typed data with a local account's own `signTypedData`.
  */
-export class WrappedDigestSigner extends Wallet {
-  lastSignature?: string
+export const wrappedDigestAccount = (
+  privateKey: Hex,
+  wrapDigest: (digest: Hex) => Hex,
+  transform: (signature: Hex, wrappedDigest: Hex) => Hex = signature =>
+    signature,
+): WrappedDigestAccount => {
+  const owner = privateKeyToAccount(privateKey)
+  const state: { lastSignature?: Hex } = {}
 
-  constructor(
-    privateKey: string,
-    provider: Provider | null,
-    private readonly wrapDigest: (digest: string) => string,
-    private readonly transform: (
-      signature: string,
-      wrappedDigest: string,
-    ) => string = signature => signature,
-  ) {
-    super(privateKey, provider)
-  }
+  const account = toAccount({
+    address: owner.address,
+    signMessage: owner.signMessage,
+    signTransaction: owner.signTransaction,
+    signTypedData: async typedData => {
+      const wrappedDigest = wrapDigest(hashTypedData(typedData as any))
+      const signature = await sign({
+        hash: wrappedDigest,
+        privateKey,
+        to: "hex",
+      })
+      state.lastSignature = transform(signature, wrappedDigest)
+      return state.lastSignature
+    },
+  })
 
-  override async signTypedData(
-    domain: TypedDataDomain,
-    types: Record<string, TypedDataField[]>,
-    value: Record<string, unknown>,
-  ): Promise<string> {
-    const wrappedDigest = this.wrapDigest(
-      TypedDataEncoder.hash(domain, types, value),
-    )
-    this.lastSignature = this.transform(
-      this.signingKey.sign(wrappedDigest).serialized,
-      wrappedDigest,
-    )
-    return this.lastSignature
-  }
+  return Object.defineProperty(account, "lastSignature", {
+    get: () => state.lastSignature,
+  }) as WrappedDigestAccount
 }

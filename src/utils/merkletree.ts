@@ -1,31 +1,74 @@
-import { keccak256, toBeHex } from "ethers"
-import { MerkleTree as MerkleTreeJS } from "merkletreejs"
+import { concat, type Hex, keccak256, numberToHex, zeroHash } from "viem"
 
 // Left-pads the identifier to a full 32 byte word before hashing, which is the
-// preimage Seaport verifies criteria proofs against. The padded value stays a
-// hex string rather than becoming a Buffer, so criteria orders can be built in
-// a browser bundle, where the Node-only `Buffer` global is not defined.
-const hashIdentifier = (identifier: string) =>
-  keccak256(`0x${toBeHex(identifier).slice(2).padStart(64, "0")}`)
+// preimage Seaport verifies criteria proofs against.
+const hashIdentifier = (identifier: bigint): Hex =>
+  keccak256(numberToHex(identifier, { size: 32 }))
+
+// Seaport's criteria proof check hashes each pair in ascending order, so the
+// tree does too.
+const hashSortedPair = (a: Hex, b: Hex): Hex =>
+  keccak256(BigInt(a) <= BigInt(b) ? concat([a, b]) : concat([b, a]))
 
 /**
- * Simple wrapper over the MerkleTree in merkletreejs.
- * Handles hashing identifiers to be compatible with Seaport.
+ * Merkle tree over token identifiers, for criteria-based items.
+ *
+ * Leaves are `keccak256` of each identifier as a 32 byte word, sorted
+ * ascending. Each layer pairs neighbours and hashes them in sorted order; a
+ * node left without a neighbour moves up unchanged. These are the rules Seaport
+ * verifies against, and the ones the merkletreejs tree that 5.x used followed
+ * with `sort: true`, so roots and proofs match it.
  */
 export class MerkleTree {
-  tree: MerkleTreeJS
+  private readonly layers: Hex[][]
 
-  constructor(identifiers: string[]) {
-    this.tree = new MerkleTreeJS(identifiers.map(hashIdentifier), keccak256, {
-      sort: true,
-    })
+  constructor(identifiers: readonly bigint[]) {
+    const leaves = identifiers
+      .map(hashIdentifier)
+      .sort((a, b) =>
+        BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0,
+      )
+
+    this.layers = [leaves]
+    while (this.layers[this.layers.length - 1].length > 1) {
+      const layer = this.layers[this.layers.length - 1]
+      const next: Hex[] = []
+      for (let i = 0; i < layer.length; i += 2) {
+        next.push(
+          i + 1 < layer.length
+            ? hashSortedPair(layer[i], layer[i + 1])
+            : layer[i],
+        )
+      }
+      this.layers.push(next)
+    }
   }
 
-  getProof(identifier: string): string[] {
-    return this.tree.getHexProof(hashIdentifier(identifier))
+  getProof(identifier: bigint): Hex[] {
+    // With a duplicate identifier, prove the last copy, as merkletreejs did.
+    // Any copy verifies onchain, but this keeps proofs byte-identical to 5.x.
+    let index = this.layers[0].lastIndexOf(hashIdentifier(identifier))
+    if (index === -1) {
+      return []
+    }
+
+    const proof: Hex[] = []
+    for (const layer of this.layers.slice(0, -1)) {
+      const sibling = index % 2 === 0 ? index + 1 : index - 1
+      if (sibling < layer.length) {
+        proof.push(layer[sibling])
+      }
+      index = Math.floor(index / 2)
+    }
+    return proof
   }
 
-  getRoot() {
-    return this.tree.getRoot().toString("hex") ? this.tree.getHexRoot() : "0"
+  /**
+   * The root to use as an item's criteria. An empty tree has the zero root,
+   * which Seaport reads as "any token in the collection".
+   */
+  getRoot(): Hex {
+    const top = this.layers[this.layers.length - 1]
+    return top.length ? top[0] : zeroHash
   }
 }

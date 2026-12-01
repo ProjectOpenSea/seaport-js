@@ -9,7 +9,7 @@
       "!**/lib",
       "!**/cache",
       "!**/coverage",
-      "!**/typechain-types",
+      "!test/utils/artifacts.ts",
       "!**/out",
       "!**/package-lock.json"
     ]

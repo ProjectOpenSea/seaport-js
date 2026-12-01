@@ -1,6 +1,5 @@
 import { expect } from "chai"
-import type { JsonRpcSigner } from "ethers"
-import { parseEther } from "ethers"
+import { type Address, type Hex, parseEther } from "viem"
 import { ItemType } from "../src/constants"
 import type { CreateOrderInput, OrderWithCounter } from "../src/types"
 import { describeWithFixture } from "./utils/setup"
@@ -8,35 +7,33 @@ import { describeWithFixture } from "./utils/setup"
 describeWithFixture(
   "As a user I want to fill what is left of an order someone else partly took",
   fixture => {
-    let offerer: JsonRpcSigner
-    let fulfiller: JsonRpcSigner
+    let offerer: Address
+    let fulfiller: Address
     let order: OrderWithCounter
-    let orderHash: string
+    let orderHash: Hex
 
-    const nftId = "1"
-    const totalUnits = 10
+    const nftId = 1n
+    const totalUnits = 10n
     const price = parseEther("10")
 
     beforeEach(async () => {
-      const { ethers, seaport, testErc1155 } = fixture
-      ;[offerer, , fulfiller] = await ethers.getSigners()
+      const { accounts, publicClient, seaport, testErc1155 } = fixture
+      ;[offerer, , fulfiller] = accounts
 
-      await testErc1155.mint(await offerer.getAddress(), nftId, totalUnits)
+      await testErc1155.write.mint([offerer, nftId, totalUnits])
 
       const input: CreateOrderInput = {
-        startTime: "0",
+        startTime: 0n,
         allowPartialFills: true,
         offer: [
           {
             itemType: ItemType.ERC1155,
-            token: await testErc1155.getAddress(),
+            token: testErc1155.address,
             identifier: nftId,
-            amount: String(totalUnits),
+            amount: totalUnits,
           },
         ],
-        consideration: [
-          { amount: price.toString(), recipient: await offerer.getAddress() },
-        ],
+        consideration: [{ amount: price, recipient: offerer }],
       }
 
       order = await (await seaport.createOrder(input)).executeAllActions()
@@ -45,21 +42,23 @@ describeWithFixture(
       // Someone takes 6 of the 10 units first.
       const { actions } = await seaport.fulfillOrder({
         order,
-        unitsToFill: 6,
-        accountAddress: await fulfiller.getAddress(),
+        unitsToFill: 6n,
+        account: fulfiller,
       })
       for (const action of actions) {
-        await (await action.transactionMethods.transact()).wait()
+        await publicClient.waitForTransactionReceipt({
+          hash: await action.transactionMethods.transact(),
+        })
       }
     })
 
     it("fills the remaining units when asked for more than are left", async () => {
-      const { seaport, testErc1155 } = fixture
+      const { seaport, publicClient, testErc1155 } = fixture
 
       const { actions } = await seaport.fulfillOrder({
         order,
-        unitsToFill: 8, // only 4 remain
-        accountAddress: await fulfiller.getAddress(),
+        unitsToFill: 8n, // only 4 remain
+        account: fulfiller,
       })
 
       const fulfillAction = actions[actions.length - 1]
@@ -69,22 +68,24 @@ describeWithFixture(
         await fulfillAction.transactionMethods.buildTransaction()
       expect(transaction.value).to.eq(parseEther("4"))
 
-      await (await fulfillAction.transactionMethods.transact()).wait()
+      await publicClient.waitForTransactionReceipt({
+        hash: await fulfillAction.transactionMethods.transact(),
+      })
 
-      expect(
-        await testErc1155.balanceOf(await fulfiller.getAddress(), nftId),
-      ).to.eq(BigInt(totalUnits))
+      expect(await testErc1155.read.balanceOf([fulfiller, nftId])).to.eq(
+        totalUnits,
+      )
 
       const status = await seaport.getOrderStatus(orderHash)
       expect(status.totalFilled).to.eq(status.totalSize)
     })
 
     it("does the same through fulfillOrders", async () => {
-      const { seaport, testErc1155 } = fixture
+      const { seaport, publicClient, testErc1155 } = fixture
 
       const { actions } = await seaport.fulfillOrders({
-        fulfillOrderDetails: [{ order, unitsToFill: 8 }],
-        accountAddress: await fulfiller.getAddress(),
+        fulfillOrderDetails: [{ order, unitsToFill: 8n }],
+        account: fulfiller,
       })
 
       const fulfillAction = actions[actions.length - 1]
@@ -92,11 +93,13 @@ describeWithFixture(
         await fulfillAction.transactionMethods.buildTransaction()
       expect(transaction.value).to.eq(parseEther("4"))
 
-      await (await fulfillAction.transactionMethods.transact()).wait()
+      await publicClient.waitForTransactionReceipt({
+        hash: await fulfillAction.transactionMethods.transact(),
+      })
 
-      expect(
-        await testErc1155.balanceOf(await fulfiller.getAddress(), nftId),
-      ).to.eq(BigInt(totalUnits))
+      expect(await testErc1155.read.balanceOf([fulfiller, nftId])).to.eq(
+        totalUnits,
+      )
     })
   },
 )
