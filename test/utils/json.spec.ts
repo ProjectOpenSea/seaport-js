@@ -2,7 +2,10 @@ import { expect } from "chai"
 import { maxUint256, zeroAddress, zeroHash } from "viem"
 import { ItemType, OrderType } from "../../src/constants"
 import { SeaportError } from "../../src/errors"
-import type { OrderWithCounter } from "../../src/types"
+import type {
+  OrderWithCounter,
+  OrderWithCounterJsonInput,
+} from "../../src/types"
 import { getOrderHash } from "../../src/utils/hash"
 import {
   orderComponentsFromJson,
@@ -109,25 +112,48 @@ describe("orderToJson and orderFromJson", () => {
 
   it("takes plain strings and bigints, as an API client may hold them", () => {
     const json = orderToJson(order)
-    const plain: {
-      parameters: Record<string, unknown> & { offerer: string }
-      signature: string
-    } = {
-      signature: String(json.signature),
+    // Typed with the plain input types, no cast: this pins that strings (not
+    // viem's Address and Hex) and bigints type-check as orderFromJson input.
+    const offerer: string = json.parameters.offerer
+    const signature: string = json.signature
+    const plain: OrderWithCounterJsonInput = {
+      signature,
       parameters: {
         ...json.parameters,
-        offerer: String(json.parameters.offerer),
+        offerer,
         salt: order.parameters.salt,
         counter: order.parameters.counter,
       },
     }
-    expect(orderFromJson(plain as never)).to.deep.equal(order)
+    expect(orderFromJson(plain)).to.deep.equal(order)
     expect(() =>
       orderFromJson({
         ...json,
         parameters: { ...json.parameters, salt: -1n },
       }),
     ).to.throw(SeaportError)
+  })
+
+  it("rejects malformed shapes with INVALID_ORDER_JSON, not a TypeError", () => {
+    const json = orderToJson(order)
+    const shapes: unknown[] = [
+      null,
+      "order",
+      { signature: json.signature },
+      { ...json, parameters: null },
+      { ...json, parameters: { ...json.parameters, offer: null } },
+      { ...json, parameters: { ...json.parameters, offer: [null] } },
+      { ...json, parameters: { ...json.parameters, consideration: {} } },
+      {
+        ...json,
+        parameters: { ...json.parameters, salt: { nested: 1n } },
+      },
+    ]
+    for (const shape of shapes) {
+      expect(() => orderFromJson(shape as OrderWithCounterJsonInput))
+        .to.throw(SeaportError)
+        .with.property("code", "INVALID_ORDER_JSON")
+    }
   })
 
   it("rejects malformed values instead of coercing them", () => {
