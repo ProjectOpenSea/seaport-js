@@ -29,11 +29,16 @@ import type {
 const invalid = (field: string, value: unknown): never => {
   throw new SeaportError(
     "INVALID_ORDER_JSON",
-    `Order JSON has an invalid ${field}: ${JSON.stringify(value)}`,
+    `Order JSON has an invalid ${field}: ${
+      typeof value === "bigint" ? `${value}n` : JSON.stringify(value)
+    }`,
   )
 }
 
 const parseUint = (value: unknown, field: string): bigint => {
+  if (typeof value === "bigint") {
+    return value >= 0n && value <= maxUint256 ? value : invalid(field, value)
+  }
   if (typeof value === "number") {
     return Number.isSafeInteger(value) && value >= 0
       ? BigInt(value)
