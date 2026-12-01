@@ -26,9 +26,12 @@ export const approvedItemAmount = async (
       item.itemType === ItemType.ERC721_WITH_CRITERIA
         ? criteria?.identifier
         : item.identifierOrCriteria
-    // Started with isApprovedForAll so both go out together. Its result, or
-    // its failure, only matters when the collection is not approved.
-    const approved =
+    // When reads are batched, started with isApprovedForAll so both go out in
+    // the same Multicall3 call. Unbatched, that would be an extra request for
+    // every collection already approved for all, so it waits (see below).
+    // Its result, or its failure, only matters when the collection is not
+    // approved.
+    const readApproved = () =>
       isErc721Item(item.itemType) && identifier !== undefined
         ? reader
             .readContract({
@@ -42,6 +45,7 @@ export const approvedItemAmount = async (
               (error: unknown) => ({ error }),
             )
         : undefined
+    const earlyApproved = reader.batched ? readApproved() : undefined
     // isApprovedForAll is the same for both ERC721 and ERC1155
     const isApprovedForAll = await reader.readContract({
       address: item.token,
@@ -53,6 +57,7 @@ export const approvedItemAmount = async (
     if (isApprovedForAll) {
       return MAX_INT
     }
+    const approved = earlyApproved ?? readApproved()
     if (!approved) {
       return 0n
     }

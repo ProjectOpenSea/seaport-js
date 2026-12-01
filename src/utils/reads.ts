@@ -5,7 +5,10 @@ import type { SeaportConfig } from "../types"
 export type Reader = Pick<
   SeaportConfig["publicClient"],
   "readContract" | "getBalance"
->
+> & {
+  /** True when reads started together go out as one Multicall3 call. */
+  batched?: boolean
+}
 
 type Queued = {
   call: ContractFunctionParameters
@@ -40,6 +43,7 @@ export const batchReads = (
     return {
       readContract: publicClient.readContract.bind(publicClient),
       getBalance,
+      batched: false,
     }
   }
 
@@ -61,6 +65,17 @@ export const batchReads = (
         // into 1 KB chunks sent as separate calls.
         batchSize: 0,
       })
+      // Every read failing usually means the aggregate call itself failed: no
+      // Multicall3 at the chain's configured address (a non-forked local
+      // node, a fork pinned before the deployment). Read each one directly,
+      // so the operation works as it did without batching and each read
+      // fails, if it does, with its own error.
+      if (results.every(read => read.status === "failure")) {
+        for (const { call, resolve, reject } of batch) {
+          publicClient.readContract(call).then(resolve, reject)
+        }
+        return
+      }
       results.forEach((read, i) => {
         if (read.status === "success") batch[i].resolve(read.result)
         else batch[i].reject(read.error)
@@ -77,5 +92,9 @@ export const batchReads = (
       }
     })
 
-  return { readContract: readContract as Reader["readContract"], getBalance }
+  return {
+    readContract: readContract as Reader["readContract"],
+    getBalance,
+    batched: true,
+  }
 }

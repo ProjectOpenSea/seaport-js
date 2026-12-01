@@ -82,9 +82,9 @@ describe("criteria MerkleTree", () => {
   })
 
   it("matches a layer-by-layer reference on random trees", () => {
-    // The straightforward implementation this class replaced. Duplicates,
-    // values sharing their first leaf bytes, and odd layer sizes are where
-    // the faster sort and flat layout could differ from it.
+    // An independent layer-by-layer reference. Duplicates, values sharing
+    // their first leaf bytes, and odd layer sizes are where an
+    // implementation is most likely to differ from it.
     const leaf = (id: bigint) => keccak256(numberToHex(id, { size: 32 }))
     const reference = (ids: bigint[]) => {
       const layers: Hex[][] = [
