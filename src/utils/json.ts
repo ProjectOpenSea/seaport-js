@@ -59,6 +59,9 @@ const parseAddress = (value: unknown, field: string): Address =>
 const parseHex = (value: unknown, field: string, bytes?: number): Hex =>
   typeof value === "string" &&
   isHex(value, { strict: true }) &&
+  // Whole bytes only: size() rounds an odd digit count up, so a 63-digit
+  // value would otherwise pass as 32 bytes.
+  value.length % 2 === 0 &&
   (bytes === undefined || size(value) === bytes)
     ? value
     : invalid(field, value)

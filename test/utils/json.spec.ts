@@ -124,6 +124,8 @@ describe("orderToJson and orderFromJson", () => {
       ["orderType", 5],
       ["orderType", null],
       ["zoneHash", "0x"],
+      ["zoneHash", `0x${"0".repeat(63)}`],
+      ["conduitKey", `0x${"a".repeat(63)}`],
       ["conduitKey", "0x1234"],
       ["offerer", "0x123"],
     ]
@@ -147,5 +149,8 @@ describe("orderToJson and orderFromJson", () => {
     expect(() =>
       orderFromJson({ ...json, signature: "nothex" as `0x${string}` }),
     ).to.throw(SeaportError)
+    expect(() => orderFromJson({ ...json, signature: "0x123" })).to.throw(
+      SeaportError,
+    )
   })
 })
