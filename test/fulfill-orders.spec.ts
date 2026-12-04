@@ -1446,6 +1446,229 @@ describeWithFixture(
         expect(await testErc721.read.ownerOf([nftId])).to.equal(fulfiller)
         expect(await testErc721.read.ownerOf([nftId2])).to.equal(fulfiller)
       })
+
+      // A bid of 10 from each of two bidders for `amount` of one NFT the
+      // fulfiller holds `held` of: the fulfiller sells to both at once.
+      const sellToTwoBids = async (
+        itemType: ItemType.ERC721 | ItemType.ERC1155,
+        amount: bigint,
+        held: bigint,
+      ) => {
+        const { seaport, testErc721, testErc1155, testErc20 } = fixture
+
+        const token =
+          itemType === ItemType.ERC721
+            ? testErc721.address
+            : testErc1155.address
+        if (itemType === ItemType.ERC721) {
+          await testErc721.write.mint([fulfiller, nftId])
+        } else {
+          await testErc1155.write.mint([fulfiller, nftId, held])
+        }
+
+        const bid = async (bidder: Address) => {
+          await testErc20.write.mint([bidder, parseEther("10")])
+          return (
+            await seaport.createOrder(
+              {
+                offer: [{ amount: parseEther("10"), token: testErc20.address }],
+                consideration: [
+                  {
+                    itemType,
+                    token,
+                    identifier: nftId,
+                    amount,
+                    recipient: bidder,
+                  },
+                ],
+              },
+              { account: bidder },
+            )
+          ).executeAllActions()
+        }
+
+        return [await bid(offerer), await bid(secondOfferer)]
+      }
+
+      it("rejects selling more ERC1155 units to a batch of bids than the fulfiller holds", async () => {
+        const { seaport } = fixture
+
+        // Enough for either bid on its own, not for both together.
+        const [firstBid, secondBid] = await sellToTwoBids(
+          ItemType.ERC1155,
+          5n,
+          5n,
+        )
+
+        await expect(
+          seaport.fulfillOrders({
+            fulfillOrderDetails: [{ order: firstBid }, { order: secondBid }],
+            account: fulfiller,
+          }),
+        ).to.be.rejectedWith(
+          "The fulfiller does not have the balances needed to fulfill.",
+        )
+      })
+
+      it("rejects selling one ERC721 to two bids in a batch", async () => {
+        const { seaport } = fixture
+
+        const [firstBid, secondBid] = await sellToTwoBids(
+          ItemType.ERC721,
+          1n,
+          1n,
+        )
+
+        await expect(
+          seaport.fulfillOrders({
+            fulfillOrderDetails: [{ order: firstBid }, { order: secondBid }],
+            account: fulfiller,
+          }),
+        ).to.be.rejectedWith(
+          "The fulfiller does not have the balances needed to fulfill.",
+        )
+      })
+
+      it("allows selling ERC1155 units to a batch of bids the fulfiller covers in total", async () => {
+        const { publicClient, seaport, testErc1155, testErc20 } = fixture
+
+        // Exactly enough for both bids together.
+        const [firstBid, secondBid] = await sellToTwoBids(
+          ItemType.ERC1155,
+          5n,
+          10n,
+        )
+
+        const { actions } = await seaport.fulfillOrders({
+          fulfillOrderDetails: [{ order: firstBid }, { order: secondBid }],
+          account: fulfiller,
+        })
+        for (const action of actions.slice(0, -1)) {
+          await publicClient.waitForTransactionReceipt({
+            hash: await action.transactionMethods.transact(),
+          })
+        }
+        await publicClient.waitForTransactionReceipt({
+          hash: await actions[actions.length - 1].transactionMethods.transact(),
+        })
+
+        expect(await testErc1155.read.balanceOf([fulfiller, nftId])).to.eq(0n)
+        expect(await testErc1155.read.balanceOf([offerer, nftId])).to.eq(5n)
+        expect(await testErc1155.read.balanceOf([secondOfferer, nftId])).to.eq(
+          5n,
+        )
+        expect(await testErc20.read.balanceOf([fulfiller])).to.eq(
+          parseEther("20"),
+        )
+      })
+
+      // One listing priced at 10, passed twice. Seaport fills it once and
+      // skips the repeat, so the fulfiller pays for it once.
+      const listOnce = async (currency?: Address) => {
+        const { seaport, testErc721 } = fixture
+
+        await testErc721.write.mint([offerer, nftId])
+
+        return (
+          await seaport.createOrder({
+            offer: [
+              {
+                itemType: ItemType.ERC721,
+                token: testErc721.address,
+                identifier: nftId,
+              },
+            ],
+            consideration: [
+              {
+                amount: parseEther("10"),
+                ...(currency ? { token: currency } : {}),
+                recipient: offerer,
+              },
+            ],
+          })
+        ).executeAllActions()
+      }
+
+      it("charges a listing passed twice once, as Seaport skips the repeat", async () => {
+        const { publicClient, seaport, testErc721, testErc20 } = fixture
+
+        const listing = await listOnce(testErc20.address)
+        // The price of one fill, not two.
+        await testErc20.write.mint([fulfiller, parseEther("10")])
+
+        const { actions } = await seaport.fulfillOrders({
+          fulfillOrderDetails: [{ order: listing }, { order: listing }],
+          account: fulfiller,
+        })
+        for (const action of actions.slice(0, -1)) {
+          await publicClient.waitForTransactionReceipt({
+            hash: await action.transactionMethods.transact(),
+          })
+        }
+        await publicClient.waitForTransactionReceipt({
+          hash: await actions[actions.length - 1].transactionMethods.transact(),
+        })
+
+        expect(await testErc721.read.ownerOf([nftId])).to.equal(fulfiller)
+        expect(await testErc20.read.balanceOf([fulfiller])).to.eq(0n)
+        expect(await testErc20.read.balanceOf([offerer])).to.eq(
+          parseEther("10"),
+        )
+      })
+
+      it("sends the native value of one fill for a listing passed twice", async () => {
+        const { seaport } = fixture
+
+        const listing = await listOnce()
+
+        const { actions } = await seaport.fulfillOrders({
+          fulfillOrderDetails: [{ order: listing }, { order: listing }],
+          account: fulfiller,
+        })
+
+        expect(
+          actions[actions.length - 1].transactionMethods.buildTransaction()
+            .value,
+        ).to.eq(parseEther("10"))
+      })
+
+      it("sells the NFT once to a bid passed twice, as Seaport skips the repeat", async () => {
+        const { publicClient, seaport, testErc721, testErc20 } = fixture
+
+        await testErc721.write.mint([fulfiller, nftId])
+        await testErc20.write.mint([offerer, parseEther("10")])
+        const bid = await (
+          await seaport.createOrder({
+            offer: [{ amount: parseEther("10"), token: testErc20.address }],
+            consideration: [
+              {
+                itemType: ItemType.ERC721,
+                token: testErc721.address,
+                identifier: nftId,
+                recipient: offerer,
+              },
+            ],
+          })
+        ).executeAllActions()
+
+        const { actions } = await seaport.fulfillOrders({
+          fulfillOrderDetails: [{ order: bid }, { order: bid }],
+          account: fulfiller,
+        })
+        for (const action of actions.slice(0, -1)) {
+          await publicClient.waitForTransactionReceipt({
+            hash: await action.transactionMethods.transact(),
+          })
+        }
+        await publicClient.waitForTransactionReceipt({
+          hash: await actions[actions.length - 1].transactionMethods.transact(),
+        })
+
+        expect(await testErc721.read.ownerOf([nftId])).to.equal(offerer)
+        expect(await testErc20.read.balanceOf([fulfiller])).to.eq(
+          parseEther("10"),
+        )
+      })
     })
 
     describe("cumulative offerer balance", () => {

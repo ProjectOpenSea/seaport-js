@@ -1,5 +1,5 @@
 import type { Address } from "viem"
-import type { ItemType } from "../constants"
+import { ItemType } from "../constants"
 import { SeaportError } from "../errors"
 import type { InputCriteria, Item, OrderParameters } from "../types"
 import { approvedItemAmount } from "./approval"
@@ -7,7 +7,6 @@ import { balanceOf } from "./balance"
 import { getItemToCriteriaMap } from "./criteria"
 import {
   getSummedTokenAndIdentifierAmounts,
-  isErc20Item,
   type TimeBasedItemParams,
 } from "./item"
 import type { Reader } from "./reads"
@@ -321,10 +320,11 @@ export const validateBasicFulfillBalancesAndApprovals = ({
  * per-order, so this is the looser of the two and cannot reject anything the
  * per-order check accepts for a reason other than the batch total.
  *
- * Scoped to ERC20 deliberately. Native balances cannot be checked without
- * modelling gas, and an over-strict check here would block a working batch,
- * which is worse than the silence it replaces. A token with no entry is skipped
- * for the same reason.
+ * Every token Seaport transfers from the fulfiller is covered: an ERC20, and an
+ * ERC721 or ERC1155 the fulfiller sells to more than one bid. Native balances
+ * are not, as they cannot be checked without modelling gas, and an over-strict
+ * check here would block a working batch, which is worse than the silence it
+ * replaces. A token with no entry is skipped for the same reason.
  */
 export const validateCumulativeFulfillerBalances = ({
   requiredAmounts,
@@ -344,7 +344,10 @@ export const validateCumulativeFulfillerBalances = ({
           entry.token.toLowerCase() === token.toLowerCase() &&
           entry.identifierOrCriteria === BigInt(identifierOrCriteria),
       )
-      if (!balanceAndApproval || !isErc20Item(balanceAndApproval.itemType)) {
+      if (
+        !balanceAndApproval ||
+        balanceAndApproval.itemType === ItemType.NATIVE
+      ) {
         continue
       }
       const received = receivedAmounts[token]?.[identifierOrCriteria] ?? 0n
