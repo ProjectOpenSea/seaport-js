@@ -1,6 +1,8 @@
 import { expect } from "chai"
 import { type Address, getContract, type Hex, parseEther } from "viem"
+import { conduitControllerAbi } from "../src/abi"
 import { ItemType, MAX_INT } from "../src/constants"
+import { Seaport } from "../src/seaport"
 import type {
   ApprovalAction,
   CreateOrderInput,
@@ -1673,6 +1675,178 @@ describeWithFixture(
         expect(await testErc20.read.balanceOf([fulfiller])).to.eq(
           parseEther("20"),
         )
+      })
+
+      // One offerer with orders through Seaport itself and through a conduit:
+      // two operators, so two approvals, but one balance behind both.
+      describe("across conduits", () => {
+        let conduitKey: Hex
+        let conduit: Address
+        let seaportWithConduit: Seaport
+
+        beforeEach(async () => {
+          const { publicClient, walletClient, seaportContract } = fixture
+
+          // The conduit key has to start with its creator's twenty bytes.
+          conduitKey = `0x${offerer.slice(2).toLowerCase()}${"00".repeat(11)}01`
+
+          const [, , controllerAddress] =
+            await seaportContract.read.information()
+          const controller = getContract({
+            address: controllerAddress,
+            abi: conduitControllerAbi,
+            client: { public: publicClient, wallet: walletClient },
+          })
+          await publicClient.waitForTransactionReceipt({
+            hash: await controller.write.createConduit([conduitKey, offerer], {
+              account: offerer,
+            }),
+          })
+          ;[conduit] = await controller.read.getConduit([conduitKey])
+          await publicClient.waitForTransactionReceipt({
+            hash: await controller.write.updateChannel(
+              [conduit, seaportContract.address, true],
+              { account: offerer },
+            ),
+          })
+
+          seaportWithConduit = new Seaport({
+            publicClient,
+            walletClient,
+            seaportAddress: seaportContract.address,
+            conduitKeyToConduit: { [conduitKey]: conduit },
+          })
+        })
+
+        // A bid of 10 for each NFT, the first through Seaport and the second
+        // through the conduit.
+        const bidThroughEachOperator = async (offererBalance: string) => {
+          const { testErc721, testErc20 } = fixture
+
+          await testErc721.write.mint([fulfiller, nftId])
+          await testErc721.write.mint([fulfiller, nftId2])
+          await testErc20.write.mint([offerer, parseEther(offererBalance)])
+
+          const bid = async (identifier: bigint, key?: Hex) =>
+            (
+              await seaportWithConduit.createOrder(
+                {
+                  ...(key ? { conduitKey: key } : {}),
+                  offer: [
+                    {
+                      amount: parseEther("10"),
+                      token: testErc20.address,
+                    },
+                  ],
+                  consideration: [
+                    {
+                      itemType: ItemType.ERC721,
+                      token: testErc721.address,
+                      identifier,
+                      recipient: offerer,
+                    },
+                  ],
+                },
+                { account: offerer },
+              )
+            ).executeAllActions()
+
+          return [await bid(nftId), await bid(nftId2, conduitKey)]
+        }
+
+        it("rejects bids on two operators that the offerer's balance cannot cover together", async () => {
+          // Enough for either bid on its own, not for both together.
+          const [viaSeaport, viaConduit] = await bidThroughEachOperator("15")
+
+          await expect(
+            seaportWithConduit.fulfillOrders({
+              fulfillOrderDetails: [
+                { order: viaSeaport },
+                { order: viaConduit },
+              ],
+              account: fulfiller,
+            }),
+          ).to.be.rejectedWith(
+            "The offerer does not have the amount needed to create or fulfill.",
+          )
+        })
+
+        it("rejects a sweep of one NFT listed through Seaport and through a conduit", async () => {
+          const { testErc721 } = fixture
+
+          await testErc721.write.mint([offerer, nftId])
+
+          const listing = async (price: string, key?: Hex) =>
+            (
+              await seaportWithConduit.createOrder(
+                {
+                  ...(key ? { conduitKey: key } : {}),
+                  offer: [
+                    {
+                      itemType: ItemType.ERC721,
+                      token: testErc721.address,
+                      identifier: nftId,
+                    },
+                  ],
+                  consideration: [
+                    { amount: parseEther(price), recipient: offerer },
+                  ],
+                },
+                { account: offerer },
+              )
+            ).executeAllActions()
+
+          const viaSeaport = await listing("2")
+          const viaConduit = await listing("1", conduitKey)
+
+          await expect(
+            seaportWithConduit.fulfillOrders({
+              fulfillOrderDetails: [
+                { order: viaSeaport },
+                { order: viaConduit },
+              ],
+              account: fulfiller,
+            }),
+          ).to.be.rejectedWith(
+            "The offerer does not have the amount needed to create or fulfill.",
+          )
+        })
+
+        it("checks each operator's approval against its own orders only", async () => {
+          const { publicClient, testErc721, testErc20 } = fixture
+
+          // Exactly enough for both bids, and an exact approval of one bid to
+          // each operator: each approval covers the bid that goes through it.
+          const [viaSeaport, viaConduit] = await bidThroughEachOperator("20")
+          for (const operator of [seaportWithConduit.seaportAddress, conduit]) {
+            await publicClient.waitForTransactionReceipt({
+              hash: await testErc20.write.approve(
+                [operator, parseEther("10")],
+                { account: offerer },
+              ),
+            })
+          }
+
+          const { actions } = await seaportWithConduit.fulfillOrders({
+            fulfillOrderDetails: [{ order: viaSeaport }, { order: viaConduit }],
+            account: fulfiller,
+          })
+          for (const action of actions.slice(0, -1)) {
+            await publicClient.waitForTransactionReceipt({
+              hash: await action.transactionMethods.transact(),
+            })
+          }
+          await publicClient.waitForTransactionReceipt({
+            hash:
+              await actions[actions.length - 1].transactionMethods.transact(),
+          })
+
+          expect(await testErc721.read.ownerOf([nftId])).to.equal(offerer)
+          expect(await testErc721.read.ownerOf([nftId2])).to.equal(offerer)
+          expect(await testErc20.read.balanceOf([fulfiller])).to.eq(
+            parseEther("20"),
+          )
+        })
       })
     })
 

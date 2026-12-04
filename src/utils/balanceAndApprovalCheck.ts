@@ -368,6 +368,11 @@ export const validateCumulativeFulfillerBalances = ({
  * goes for an allowance: approving the exact amount of each bid leaves one
  * allowance the size of the last bid, not the sum.
  *
+ * A balance is one per offerer, whichever operator moves it, so it is checked
+ * against everything the offerer offers in the batch. An approval is one per
+ * offerer and operator, so it is checked against what goes through that
+ * operator only: orders on two conduits draw on one balance but two approvals.
+ *
  * Leave out entries Seaport will skip (see `getEntriesSeaportFills`), such as
  * the same listing passed twice: every entry passed in is counted in full.
  */
@@ -379,56 +384,71 @@ export const validateCumulativeOffererBalancesAndApprovals = (
     balancesAndApprovals: BalancesAndApprovals
   }[],
 ) => {
-  const offerers = new Map<
-    string,
-    {
-      operator: Address
-      offeredAmounts: Record<string, Record<string, bigint>>
-      balancesAndApprovals: BalancesAndApprovals
-    }
-  >()
+  type Group = {
+    operator: Address
+    offeredAmounts: Record<string, Record<string, bigint>>
+    balancesAndApprovals: BalancesAndApprovals
+  }
 
-  for (const order of orders) {
-    const offererKey = `${order.offerer.toLowerCase()}-${order.operator.toLowerCase()}`
-    const offerer = offerers.get(offererKey) ?? {
+  const addTo = (
+    groups: Map<string, Group>,
+    key: string,
+    order: (typeof orders)[number],
+  ) => {
+    const group = groups.get(key) ?? {
       operator: order.operator,
       offeredAmounts: {},
       balancesAndApprovals: [],
     }
-    offerer.balancesAndApprovals.push(...order.balancesAndApprovals)
-    offerers.set(offererKey, offerer)
+    group.balancesAndApprovals.push(...order.balancesAndApprovals)
+    groups.set(key, group)
 
     for (const [token, identifierToAmount] of Object.entries(
       order.offeredAmounts,
     )) {
       for (const [identifier, amount] of Object.entries(identifierToAmount)) {
-        offerer.offeredAmounts[token] ??= {}
-        offerer.offeredAmounts[token][identifier] =
-          (offerer.offeredAmounts[token][identifier] ?? 0n) + amount
+        group.offeredAmounts[token] ??= {}
+        group.offeredAmounts[token][identifier] =
+          (group.offeredAmounts[token][identifier] ?? 0n) + amount
       }
     }
   }
 
-  for (const {
+  const byOfferer = new Map<string, Group>()
+  const byOffererAndOperator = new Map<string, Group>()
+
+  for (const order of orders) {
+    const offerer = order.offerer.toLowerCase()
+    addTo(byOfferer, offerer, order)
+    addTo(
+      byOffererAndOperator,
+      `${offerer}-${order.operator.toLowerCase()}`,
+      order,
+    )
+  }
+
+  const insufficient = ({
     offeredAmounts,
     balancesAndApprovals,
     operator,
-  } of offerers.values()) {
-    const { insufficientBalances, insufficientApprovals } =
-      getInsufficientBalanceAndApprovalAmounts({
-        balancesAndApprovals,
-        tokenAndIdentifierAmounts: offeredAmounts,
-        operator,
-      })
+  }: Group) =>
+    getInsufficientBalanceAndApprovalAmounts({
+      balancesAndApprovals,
+      tokenAndIdentifierAmounts: offeredAmounts,
+      operator,
+    })
 
-    if (insufficientBalances.length > 0) {
+  for (const group of byOfferer.values()) {
+    if (insufficient(group).insufficientBalances.length > 0) {
       throw new SeaportError(
         "OFFERER_INSUFFICIENT_BALANCE",
         "The offerer does not have the amount needed to create or fulfill.",
       )
     }
+  }
 
-    if (insufficientApprovals.length > 0) {
+  for (const group of byOffererAndOperator.values()) {
+    if (insufficient(group).insufficientApprovals.length > 0) {
       throw new SeaportError(
         "OFFERER_INSUFFICIENT_APPROVAL",
         "The offerer does not have the sufficient approvals.",
