@@ -117,6 +117,7 @@ Each example is a TypeScript file in [`examples/`](examples) that CI type-checks
 - [`offer-erc721.ts`](examples/offer-erc721.ts) offers 10 WETH for one ERC-721 and fulfills the offer.
 - [`collection-offer.ts`](examples/collection-offer.ts) offers 10 WETH for any ERC-721 in a collection and fulfills it with a token the fulfiller picks.
 - [`bulk-listing.ts`](examples/bulk-listing.ts) lists three ERC-721s for 10 ETH each with one signature and fulfills one of them.
+- [`partial-fill-erc1155.ts`](examples/partial-fill-erc1155.ts) lists ten units of an ERC-1155 that can be bought in parts, then buys three of them with a marketplace tip.
 
 Run `npm run typecheck:examples` to check them locally.
 
