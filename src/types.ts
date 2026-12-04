@@ -440,6 +440,11 @@ export type FulfillOrderDetails = {
   unitsToFill?: bigint
   offerCriteria?: InputCriteria[]
   considerationCriteria?: InputCriteria[]
+  /**
+   * Extra consideration items the fulfiller pays, such as a marketplace fee.
+   * Amounts are for the whole order: Seaport scales them by the fill fraction,
+   * and a tip that does not divide evenly throws `INEXACT_TIP`.
+   */
   tips?: TipInputItem[]
   extraData?: Hex
 }
