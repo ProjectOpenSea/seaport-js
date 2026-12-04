@@ -896,16 +896,25 @@ export function fulfillAvailableOrders({
         timeBasedItemParams,
       })
 
-      totalNativeAmount =
-        totalNativeAmount + (summedConsideration[zeroAddress]?.["0"] ?? 0n)
+      // An entry Seaport skips (see getEntriesSeaportFills) transfers nothing,
+      // so it adds nothing to what the fulfiller sends, owes or receives. It is
+      // still checked on its own below, as every entry is.
+      const seaportFillsEntry = entriesSeaportFills[index]
 
-      for (const [token, identifierToAmount] of Object.entries(
-        summedConsideration,
-      )) {
-        for (const [identifier, amount] of Object.entries(identifierToAmount)) {
-          cumulativeFulfillerAmounts[token] ??= {}
-          cumulativeFulfillerAmounts[token][identifier] =
-            (cumulativeFulfillerAmounts[token][identifier] ?? 0n) + amount
+      if (seaportFillsEntry) {
+        totalNativeAmount =
+          totalNativeAmount + (summedConsideration[zeroAddress]?.["0"] ?? 0n)
+
+        for (const [token, identifierToAmount] of Object.entries(
+          summedConsideration,
+        )) {
+          for (const [identifier, amount] of Object.entries(
+            identifierToAmount,
+          )) {
+            cumulativeFulfillerAmounts[token] ??= {}
+            cumulativeFulfillerAmounts[token][identifier] =
+              (cumulativeFulfillerAmounts[token][identifier] ?? 0n) + amount
+          }
         }
       }
 
@@ -918,7 +927,7 @@ export function fulfillAvailableOrders({
         },
       })
 
-      if (entriesSeaportFills[index]) {
+      if (seaportFillsEntry) {
         offeredByOrder.push({
           offerer: order.parameters.offerer,
           operator: offererOperator,
@@ -927,7 +936,7 @@ export function fulfillAvailableOrders({
         })
       }
 
-      if (offerItemsGoToFulfiller) {
+      if (seaportFillsEntry && offerItemsGoToFulfiller) {
         for (const [token, identifierToAmount] of Object.entries(summedOffer)) {
           for (const [identifier, amount] of Object.entries(
             identifierToAmount,
