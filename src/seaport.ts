@@ -1115,7 +1115,8 @@ export class Seaport {
    * @param input.unitsToFill the number of units to fill for the given order. Only used if you wish to partially fill an order
    * @param input.offerCriteria an array of criteria with length equal to the number of offer criteria items
    * @param input.considerationCriteria an array of criteria with length equal to the number of consideration criteria items
-   * @param input.tips an array of optional condensed consideration items to be added onto a fulfillment
+   * @param input.tips an array of optional condensed consideration items to be added onto a fulfillment.
+   *                     Amounts are for the whole order and are scaled by the fill fraction, like the order's own amounts
    * @param input.extraData extra data supplied to the order
    * @param input.account the account to fulfill from. Defaults to the wallet client's account.
    * @param input.conduitKey the conduitKey to source approvals from
