@@ -60,7 +60,7 @@
     "prepack": "npm run build"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.8",
+    "@biomejs/biome": "2.6.9",
     "@rari-capital/solmate": "^6.4.0",
     "@types/chai-as-promised": "^8.0.2",
     "@types/mocha": "^10.0.10",
