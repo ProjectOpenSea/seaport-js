@@ -1617,7 +1617,7 @@ describeWithFixture(
       })
 
       it("sends the native value of one fill for a listing passed twice", async () => {
-        const { seaport } = fixture
+        const { publicClient, seaport, testErc721 } = fixture
 
         const listing = await listOnce()
 
@@ -1625,11 +1625,17 @@ describeWithFixture(
           fulfillOrderDetails: [{ order: listing }, { order: listing }],
           account: fulfiller,
         })
+        const fulfillAction = actions[actions.length - 1]
 
-        expect(
-          actions[actions.length - 1].transactionMethods.buildTransaction()
-            .value,
-        ).to.eq(parseEther("10"))
+        expect(fulfillAction.transactionMethods.buildTransaction().value).to.eq(
+          parseEther("10"),
+        )
+
+        // Seaport settles the batch on the value of one fill.
+        await publicClient.waitForTransactionReceipt({
+          hash: await fulfillAction.transactionMethods.transact(),
+        })
+        expect(await testErc721.read.ownerOf([nftId])).to.equal(fulfiller)
       })
 
       it("sells the NFT once to a bid passed twice, as Seaport skips the repeat", async () => {
@@ -1667,6 +1673,73 @@ describeWithFixture(
         expect(await testErc721.read.ownerOf([nftId])).to.equal(offerer)
         expect(await testErc20.read.balanceOf([fulfiller])).to.eq(
           parseEther("10"),
+        )
+      })
+
+      it("does not credit a bid passed twice toward the rest of the batch", async () => {
+        const { seaport, testErc721, testErc20 } = fixture
+        const bidNftId = 3n
+
+        await testErc721.write.mint([offerer, nftId])
+        await testErc721.write.mint([offerer, nftId2])
+        await testErc721.write.mint([fulfiller, bidNftId])
+        await testErc20.write.mint([secondOfferer, parseEther("5")])
+        // Each listing alone is affordable. Together they need 20, and the bid
+        // pays 5 once, so 15 is all the fulfiller has.
+        await testErc20.write.mint([fulfiller, parseEther("10")])
+
+        const listing = async (identifier: bigint) =>
+          (
+            await seaport.createOrder(
+              {
+                offer: [
+                  {
+                    itemType: ItemType.ERC721,
+                    token: testErc721.address,
+                    identifier,
+                  },
+                ],
+                consideration: [
+                  {
+                    amount: parseEther("10"),
+                    token: testErc20.address,
+                    recipient: offerer,
+                  },
+                ],
+              },
+              { account: offerer },
+            )
+          ).executeAllActions()
+
+        const bid = await (
+          await seaport.createOrder(
+            {
+              offer: [{ amount: parseEther("5"), token: testErc20.address }],
+              consideration: [
+                {
+                  itemType: ItemType.ERC721,
+                  token: testErc721.address,
+                  identifier: bidNftId,
+                  recipient: secondOfferer,
+                },
+              ],
+            },
+            { account: secondOfferer },
+          )
+        ).executeAllActions()
+
+        await expect(
+          seaport.fulfillOrders({
+            fulfillOrderDetails: [
+              { order: bid },
+              { order: bid },
+              { order: await listing(nftId) },
+              { order: await listing(nftId2) },
+            ],
+            account: fulfiller,
+          }),
+        ).to.be.rejectedWith(
+          "The fulfiller does not have the balances needed to fulfill.",
         )
       })
     })
