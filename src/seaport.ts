@@ -297,7 +297,8 @@ export class Seaport {
    * @param input.consideration The items that will go to their respective recipients upon receiving your offer.
    * @param input.counter The counter from which to create the order with. Automatically fetched from the contract if not provided
    * @param input.allowPartialFills Whether to allow the order to be partially filled
-   * @param input.restrictedByZone Whether the order should be restricted by zone
+   * @param input.restrictedByZone Whether the order should be restricted by zone. Needs a `zone`: Seaport asks it to
+   *                               authorize every fill, so a restricted order without one throws
    * @param input.fees Convenience array to apply fees onto the order. The fees will be deducted from the
    *                   existing consideration items and then tacked on as new consideration items
    * @param input.domain An optional domain to be hashed and included in the first four bytes of the random salt.
@@ -570,6 +571,16 @@ export class Seaport {
       allowPartialFills,
       restrictedByZone,
     })
+
+    // Seaport asks the zone to authorize every fill of a restricted order made
+    // by anyone other than the zone itself, offerer included. The zero address
+    // answers nothing, so such an order could be signed but never filled.
+    if (restrictedByZone && isAddressEqual(zone, zeroAddress)) {
+      throw new SeaportError(
+        "MISSING_ZONE",
+        "A restricted order needs a zone: Seaport asks the zone to authorize every fill, so with no zone no one can fill it. Pass `zone`, or leave out `restrictedByZone`.",
+      )
+    }
 
     const considerationItemsWithFees = [
       ...deductFees(considerationItems, fees),
