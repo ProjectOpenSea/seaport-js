@@ -27,6 +27,10 @@ describeWithFixture("Bulk order message to sign", fixture => {
     const message = JSON.parse(await action.getMessageToSign())
 
     expect(message.primaryType).to.eq("BulkOrder")
+    expect(message.types).to.have.property("EIP712Domain")
+    expect(message.domain.verifyingContract.toLowerCase()).to.eq(
+      fixture.seaportContract.address.toLowerCase(),
+    )
     const domainFields = message.types.EIP712Domain.map(
       (field: { name: string }) => field.name,
     )
