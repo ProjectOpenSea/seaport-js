@@ -3,6 +3,7 @@ import { hexToBigInt, numberToHex } from "viem"
 import { ItemType, OrderType } from "../../src/constants"
 import type {
   ConsiderationItem,
+  Fee,
   Order,
   OrderComponents,
   OrderParameters,
@@ -11,6 +12,7 @@ import { getMaximumSizeForOrder } from "../../src/utils/item"
 import { MerkleTree } from "../../src/utils/merkletree"
 import {
   deductFees,
+  feeToConsiderationItem,
   freezeOrderComponents,
   generateRandomSalt,
   mapInputItemToOfferItem,
@@ -124,6 +126,127 @@ describe("deductFees fee-basisPoints bound", () => {
     ).to.throw(
       "Fee basisPoints (0.5) must be a safe integer between 0 and 10000 (100%).",
     )
+  })
+})
+
+// createOrder builds a listing's consideration as deductFees over the price
+// items followed by one feeToConsiderationItem per fee, each fee taken on the
+// total price. The two must agree, or the order pays out more or less than the
+// price the offerer asked for.
+describe("deductFees agrees with the fee items createOrder adds", () => {
+  const token = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+  const priceItem = (start: bigint, end = start): ConsiderationItem => ({
+    itemType: ItemType.ERC20,
+    token,
+    identifierOrCriteria: 0n,
+    startAmount: start,
+    endAmount: end,
+    recipient: "0x0000000000000000000000000000000000000000",
+  })
+  const fee = (basisPoints: number, n = 1): Fee => ({
+    recipient: `0x${n.toString(16).padStart(40, "0")}`,
+    basisPoints,
+  })
+  const sum = (amounts: bigint[]) => amounts.reduce((a, b) => a + b, 0n)
+
+  // The consideration createOrder builds, as Seaport._formatOrder does.
+  const buildConsideration = (prices: ConsiderationItem[], fees: Fee[]) => [
+    ...deductFees(prices, fees),
+    ...fees.map(f =>
+      feeToConsiderationItem({
+        fee: f,
+        token,
+        baseAmount: sum(prices.map(item => item.startAmount)),
+        baseEndAmount: sum(prices.map(item => item.endAmount)),
+      }),
+    ),
+  ]
+
+  const expectPaysExactly = (
+    prices: ConsiderationItem[],
+    fees: Fee[],
+  ): ConsiderationItem[] => {
+    const consideration = buildConsideration(prices, fees)
+    for (const item of consideration) {
+      expect(item.startAmount >= 0n && item.endAmount >= 0n).to.eq(
+        true,
+        `negative amount in ${JSON.stringify(consideration, (_, v) => (typeof v === "bigint" ? v.toString() : v))}`,
+      )
+    }
+    expect(sum(consideration.map(item => item.startAmount))).to.eq(
+      sum(prices.map(item => item.startAmount)),
+      "start amounts paid out",
+    )
+    expect(sum(consideration.map(item => item.endAmount))).to.eq(
+      sum(prices.map(item => item.endAmount)),
+      "end amounts paid out",
+    )
+    return consideration
+  }
+
+  it("pays out the price when two fees each floor to zero", () => {
+    // 0.5% of 100 floors to 0 twice, but 1% of 100 is 1.
+    const [seller] = expectPaysExactly(
+      [priceItem(100n)],
+      [fee(50, 1), fee(50, 2)],
+    )
+    expect(seller.startAmount).to.eq(100n)
+  })
+
+  it("pays out the price at both ends of an ascending or descending price", () => {
+    expectPaysExactly([priceItem(100n, 300n)], [fee(50, 1), fee(50, 2)])
+    expectPaysExactly([priceItem(300n, 100n)], [fee(50, 1), fee(50, 2)])
+  })
+
+  it("pays out the price when the price is split across several items", () => {
+    // 0.5% of each 150 floors to 0, but the fee item on the 300 total is 1.
+    const [first, second] = expectPaysExactly(
+      [priceItem(150n), priceItem(150n)],
+      [fee(50)],
+    )
+    expect(first.startAmount + second.startAmount).to.eq(299n)
+  })
+
+  it("takes nothing from a price item that starts at zero", () => {
+    // The 1 unit the 0.5% fee on 300 needs must come from an item that has
+    // something to give, not from the one at 0.
+    const [rising, first, second] = expectPaysExactly(
+      [priceItem(0n, 100n), priceItem(150n), priceItem(150n)],
+      [fee(50)],
+    )
+    expect(rising.startAmount).to.eq(0n)
+    expect(first.startAmount + second.startAmount).to.eq(299n)
+  })
+
+  it("pays out the price across generated prices and fees", () => {
+    // A fixed linear congruential sequence keeps the cases reproducible.
+    let state = 12345n
+    const next = (bound: bigint) => {
+      state = (state * 6364136223846793005n + 1442695040888963407n) % 2n ** 64n
+      return state % bound
+    }
+    for (let run = 0; run < 500; run++) {
+      const prices = Array.from({ length: Number(next(3n)) + 1 }, () =>
+        priceItem(next(1000n) + 1n, next(1000n) + 1n),
+      )
+      let remaining = 10000n
+      const fees = Array.from({ length: Number(next(4n)) + 1 }, (_, n) => {
+        const basisPoints = next(remaining + 1n)
+        remaining -= basisPoints
+        return fee(Number(basisPoints), n + 1)
+      })
+      expectPaysExactly(prices, fees)
+    }
+  })
+
+  it("leaves amounts that divide evenly as they were", () => {
+    const [seller, marketplace, royalty] = expectPaysExactly(
+      [priceItem(10n ** 18n)],
+      [fee(250, 1), fee(100, 2)],
+    )
+    expect(seller.startAmount).to.eq(965n * 10n ** 15n)
+    expect(marketplace.startAmount).to.eq(25n * 10n ** 15n)
+    expect(royalty.startAmount).to.eq(10n ** 16n)
   })
 })
 

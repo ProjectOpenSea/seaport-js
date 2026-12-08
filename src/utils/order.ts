@@ -123,16 +123,62 @@ export const deductFees = <T extends Item>(
     )
   }
 
-  return items.map(item => ({
-    ...item,
-    startAmount: isCurrencyItem(item)
-      ? item.startAmount -
-        multiplyBasisPoints(item.startAmount, totalBasisPoints)
-      : item.startAmount,
-    endAmount: isCurrencyItem(item)
-      ? item.endAmount - multiplyBasisPoints(item.endAmount, totalBasisPoints)
-      : item.endAmount,
-  }))
+  // feeToConsiderationItem floors each fee on the order's total, so deduct
+  // exactly what those fee items add up to. Flooring the summed basisPoints
+  // on each item instead can deduct more or less than the fee items pay: at a
+  // price of 100 with two 50bp fees it took 1 from the seller while both fee
+  // items floored to 0, and the order paid out 99.
+  const currencyItems = items.filter(isCurrencyItem)
+  const deductions = (amounts: bigint[]) => {
+    const base = amounts.reduce((acc, amount) => acc + amount, 0n)
+    const totalFees = fees.reduce(
+      (acc, { basisPoints }) => acc + multiplyBasisPoints(base, basisPoints),
+      0n,
+    )
+    return splitProportionally(amounts, totalFees)
+  }
+  const startDeductions = deductions(
+    currencyItems.map(item => item.startAmount),
+  )
+  const endDeductions = deductions(currencyItems.map(item => item.endAmount))
+
+  let currencyIndex = 0
+  return items.map(item => {
+    if (!isCurrencyItem(item)) {
+      return { ...item }
+    }
+    const index = currencyIndex++
+    return {
+      ...item,
+      startAmount: item.startAmount - startDeductions[index],
+      endAmount: item.endAmount - endDeductions[index],
+    }
+  })
+}
+
+/**
+ * Splits `total` across `amounts` in proportion to each amount. Each share is
+ * floored, and the units flooring leaves over go one each to the first amounts
+ * whose share was rounded down, so the shares add up to `total` exactly. A
+ * share only gains a unit when it was rounded down, so no share exceeds its
+ * amount while `total` does not exceed the sum of `amounts`.
+ */
+const splitProportionally = (amounts: bigint[], total: bigint): bigint[] => {
+  const sum = amounts.reduce((acc, amount) => acc + amount, 0n)
+  if (sum === 0n) {
+    return amounts.map(() => 0n)
+  }
+
+  const shares = amounts.map(amount => (amount * total) / sum)
+  let leftover = total - shares.reduce((acc, share) => acc + share, 0n)
+
+  return shares.map((share, index) => {
+    if (leftover > 0n && (amounts[index] * total) % sum !== 0n) {
+      leftover -= 1n
+      return share + 1n
+    }
+    return share
+  })
 }
 
 export const mapInputItemToOfferItem = (item: CreateInputItem): OfferItem => {
