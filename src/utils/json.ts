@@ -75,10 +75,11 @@ const parseEnum = (value: unknown, field: string, max: number): number => {
   return parsed <= BigInt(max) ? Number(parsed) : invalid(field, value)
 }
 
+// Strict, as viem encodes an address: lower case or a valid EIP-55 checksum.
+// A mixed-case address with a bad checksum, or one in upper case, would pass a
+// loose check here and then fail with InvalidAddressError at getOrderHash.
 const parseAddress = (value: unknown, field: string): Address =>
-  typeof value === "string" && isAddress(value, { strict: false })
-    ? value
-    : invalid(field, value)
+  typeof value === "string" && isAddress(value) ? value : invalid(field, value)
 
 const parseHex = (value: unknown, field: string, bytes?: number): Hex =>
   typeof value === "string" &&
