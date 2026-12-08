@@ -1,5 +1,12 @@
 import { expect } from "chai"
-import { maxUint256, zeroAddress, zeroHash } from "viem"
+import {
+  getAddress,
+  InvalidAddressError,
+  isAddress,
+  maxUint256,
+  zeroAddress,
+  zeroHash,
+} from "viem"
 import { ItemType, OrderType } from "../../src/constants"
 import { SeaportError } from "../../src/errors"
 import type {
@@ -201,5 +208,73 @@ describe("orderToJson and orderFromJson", () => {
     expect(() => orderFromJson({ ...json, signature: "0x123" })).to.throw(
       SeaportError,
     )
+  })
+
+  // viem encodes an address strictly: lower case, or mixed case with a valid
+  // EIP-55 checksum. This address has hex letters, so its casings differ.
+  describe("addresses", () => {
+    const lowerCase = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+    const checksummed = getAddress(lowerCase)
+    // The same address with one letter's case flipped, so the checksum fails.
+    const letter = checksummed.slice(2).search(/[a-fA-F]/) + 2
+    const flipped =
+      checksummed[letter] === checksummed[letter].toLowerCase()
+        ? checksummed[letter].toUpperCase()
+        : checksummed[letter].toLowerCase()
+    const badChecksum = `${checksummed.slice(0, letter)}${flipped}${checksummed.slice(letter + 1)}`
+    const upperCase = `0x${lowerCase.slice(2).toUpperCase()}`
+
+    const json = orderToJson(order)
+    const withAddress = (field: string, address: string) => {
+      const { offer, consideration } = json.parameters
+      const parameters =
+        field === "token"
+          ? { offer: [{ ...offer[0], token: address }] }
+          : field === "recipient"
+            ? { consideration: [{ ...consideration[0], recipient: address }] }
+            : { [field]: address }
+      return { ...json, parameters: { ...json.parameters, ...parameters } }
+    }
+    const fields = ["offerer", "zone", "token", "recipient"]
+
+    it("uses addresses that only a loose check accepts", () => {
+      for (const address of [badChecksum, upperCase]) {
+        expect(isAddress(address, { strict: false }), address).to.be.true
+        expect(isAddress(address), address).to.be.false
+      }
+      expect(isAddress(checksummed)).to.be.true
+    })
+
+    it("cannot hash an order holding such an address", () => {
+      for (const address of [badChecksum, upperCase]) {
+        expect(() =>
+          getOrderHash({ ...order.parameters, offerer: address as never }),
+        ).to.throw(InvalidAddressError)
+      }
+    })
+
+    it("reads a lower case or checksummed address, and the order hashes", () => {
+      for (const field of fields) {
+        const hashes = [lowerCase, checksummed].map(address =>
+          getOrderHash(
+            orderFromJson(withAddress(field, address) as never).parameters,
+          ),
+        )
+        expect(hashes[0], field).to.eq(hashes[1])
+      }
+    })
+
+    it("rejects a bad checksum or upper case address with INVALID_ORDER_JSON", () => {
+      for (const field of fields) {
+        for (const address of [badChecksum, upperCase]) {
+          expect(
+            () => orderFromJson(withAddress(field, address) as never),
+            `${field} = ${address}`,
+          )
+            .to.throw(SeaportError)
+            .with.property("code", "INVALID_ORDER_JSON")
+        }
+      }
+    })
   })
 })
