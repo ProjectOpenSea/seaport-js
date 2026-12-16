@@ -110,6 +110,21 @@ const SIGNATURE_REJECTIONS = new Set([
   "BadSignatureV",
 ])
 
+/**
+ * Whether a revert from `validate` rejects the signature. Seaport passes on an
+ * ERC-1271 wallet's own revert data, so a wallet that reverts instead of
+ * returning a non-magic value (Safe does) surfaces as `Error(string)` or as an
+ * error Seaport's ABI does not know. Seaport itself only uses custom errors.
+ */
+const isSignatureRejection = ({ data, raw }: ContractFunctionRevertedError) => {
+  if (data) {
+    return (
+      data.errorName === "Error" || SIGNATURE_REJECTIONS.has(data.errorName)
+    )
+  }
+  return raw !== undefined && raw !== "0x"
+}
+
 /** How many domains getDomains reads at once when it falls back to one index at a time. */
 const DOMAIN_READ_BATCH = 50
 
@@ -1090,8 +1105,7 @@ export class Seaport {
           : undefined
       if (
         revert instanceof ContractFunctionRevertedError &&
-        revert.data?.errorName &&
-        SIGNATURE_REJECTIONS.has(revert.data.errorName)
+        isSignatureRejection(revert)
       ) {
         return { ...currentStatus, isCancelled: true }
       }
