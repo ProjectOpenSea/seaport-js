@@ -1,4 +1,9 @@
-import { type Address, isAddressEqual } from "viem"
+import {
+  type Address,
+  BaseError,
+  ContractFunctionRevertedError,
+  isAddressEqual,
+} from "viem"
 import { erc20Abi, erc721Abi, erc1155Abi } from "../abi/erc"
 import { ItemType } from "../constants"
 import type { InputCriteria, Item } from "../types"
@@ -12,13 +17,26 @@ export const balanceOf = async (
   criteria?: InputCriteria,
 ): Promise<bigint> => {
   const ownsToken = async (tokenId: bigint) => {
-    const ownerOf = await reader.readContract({
-      address: item.token,
-      abi: erc721Abi,
-      functionName: "ownerOf",
-      args: [tokenId],
-    })
-    return isAddressEqual(ownerOf, owner) ? 1n : 0n
+    // ownerOf reverts for a token that was never minted or was burned. Nobody
+    // owns it, so the owner's balance of it is zero rather than an error. Any
+    // other failure (the node, a token address with no contract) still throws.
+    const ownerOf = await reader
+      .readContract({
+        address: item.token,
+        abi: erc721Abi,
+        functionName: "ownerOf",
+        args: [tokenId],
+      })
+      .catch((error: unknown) => {
+        if (
+          error instanceof BaseError &&
+          error.walk(e => e instanceof ContractFunctionRevertedError)
+        ) {
+          return undefined
+        }
+        throw error
+      })
+    return ownerOf && isAddressEqual(ownerOf, owner) ? 1n : 0n
   }
 
   if (isErc721Item(item.itemType)) {
