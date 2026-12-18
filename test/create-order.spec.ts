@@ -4,7 +4,6 @@ import {
   encodeAbiParameters,
   getAddress,
   getContract,
-  IntegerOutOfRangeError,
   keccak256,
   parseEther,
   parseSignature,
@@ -701,31 +700,38 @@ describeWithFixture("As a user I want to create an order", fixture => {
     expect(await testErc721.read.ownerOf([nftId])).to.eq(fulfiller)
   })
 
-  it("still refuses a negative price instead of dropping it", async () => {
-    const { seaport, testErc721, accounts } = fixture
-    const [offerer] = accounts
-    const nftId = 1n
-    await testErc721.write.mint([offerer, nftId])
+  for (const fees of [
+    undefined,
+    [{ recipient: zeroAddress, basisPoints: 10000 }],
+  ]) {
+    it(`refuses a negative price ${fees ? "with a 100% fee" : "with no fees"} instead of signing it`, async () => {
+      const { seaport, testErc721, accounts } = fixture
+      const [offerer, , , feeRecipient] = accounts
+      const nftId = 1n
+      await testErc721.write.mint([offerer, nftId])
 
-    const error = await seaport
-      .createOrder({
-        startTime: 0n,
-        offer: [
-          {
-            itemType: ItemType.ERC721,
-            token: testErc721.address,
-            identifier: nftId,
-          },
-        ],
-        consideration: [{ amount: -1n, recipient: offerer }],
-      })
-      .then(({ executeAllActions }) => executeAllActions())
-      .then(
-        order => order,
-        (e: unknown) => e,
-      )
-    expect(error).to.be.instanceOf(IntegerOutOfRangeError)
-  })
+      const error = await seaport
+        .createOrder({
+          startTime: 0n,
+          offer: [
+            {
+              itemType: ItemType.ERC721,
+              token: testErc721.address,
+              identifier: nftId,
+            },
+          ],
+          consideration: [{ amount: -1n, recipient: offerer }],
+          fees: fees?.map(fee => ({ ...fee, recipient: feeRecipient })),
+        })
+        .then(({ executeAllActions }) => executeAllActions())
+        .then(
+          order => order,
+          (e: unknown) => e,
+        )
+      expect(error).to.be.instanceOf(SeaportError)
+      expect((error as SeaportError).code).to.eq("INVALID_AMOUNT")
+    })
+  }
 
   // Seaport asks the zone to authorize every fill of a restricted order made by
   // anyone but the zone itself (ZoneInteraction._isRestrictedAndCallerNotZone),

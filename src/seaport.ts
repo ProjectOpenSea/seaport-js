@@ -564,6 +564,17 @@ export class Seaport {
     ]
 
     if (
+      [...offerItems, ...considerationItems].some(
+        ({ startAmount, endAmount }) => startAmount < 0n || endAmount < 0n,
+      )
+    ) {
+      throw new SeaportError(
+        "INVALID_AMOUNT",
+        "Item amounts cannot be negative",
+      )
+    }
+
+    if (
       fees?.length &&
       !areAllCurrenciesSame({
         offer: offerItems,
