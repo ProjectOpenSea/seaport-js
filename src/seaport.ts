@@ -605,8 +605,8 @@ export class Seaport {
       fees,
     ).filter(
       ({ startAmount, endAmount }, index) =>
-        startAmount > 0n ||
-        endAmount > 0n ||
+        startAmount !== 0n ||
+        endAmount !== 0n ||
         (considerationItems[index].startAmount === 0n &&
           considerationItems[index].endAmount === 0n),
     )

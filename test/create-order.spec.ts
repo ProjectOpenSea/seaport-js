@@ -4,6 +4,7 @@ import {
   encodeAbiParameters,
   getAddress,
   getContract,
+  IntegerOutOfRangeError,
   keccak256,
   parseEther,
   parseSignature,
@@ -698,6 +699,32 @@ describeWithFixture("As a user I want to create an order", fixture => {
     })
     await publicClient.waitForTransactionReceipt({ hash: await fulfill() })
     expect(await testErc721.read.ownerOf([nftId])).to.eq(fulfiller)
+  })
+
+  it("still refuses a negative price instead of dropping it", async () => {
+    const { seaport, testErc721, accounts } = fixture
+    const [offerer] = accounts
+    const nftId = 1n
+    await testErc721.write.mint([offerer, nftId])
+
+    const error = await seaport
+      .createOrder({
+        startTime: 0n,
+        offer: [
+          {
+            itemType: ItemType.ERC721,
+            token: testErc721.address,
+            identifier: nftId,
+          },
+        ],
+        consideration: [{ amount: -1n, recipient: offerer }],
+      })
+      .then(({ executeAllActions }) => executeAllActions())
+      .then(
+        order => order,
+        (e: unknown) => e,
+      )
+    expect(error).to.be.instanceOf(IntegerOutOfRangeError)
   })
 
   // Seaport asks the zone to authorize every fill of a restricted order made by
