@@ -597,8 +597,22 @@ export class Seaport {
       )
     }
 
+    // Deducting a fee can take a small price item to zero (its 1 wei can be the
+    // unit a fee needs), and Seaport rejects a zero-amount item with
+    // MissingItemAmount. Its recipient is owed nothing either way, so drop it.
+    const deductedConsiderationItems = deductFees(
+      considerationItems,
+      fees,
+    ).filter(
+      ({ startAmount, endAmount }, index) =>
+        startAmount > 0n ||
+        endAmount > 0n ||
+        (considerationItems[index].startAmount === 0n &&
+          considerationItems[index].endAmount === 0n),
+    )
+
     const considerationItemsWithFees = [
-      ...deductFees(considerationItems, fees),
+      ...deductedConsiderationItems,
       ...(currencies.length
         ? (fees
             ?.map(fee =>

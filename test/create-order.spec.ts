@@ -658,6 +658,48 @@ describeWithFixture("As a user I want to create an order", fixture => {
     })
   })
 
+  it("drops a price item the fee deduction takes to zero, so the listing still fills", async () => {
+    const { seaport, testErc721, publicClient, accounts } = fixture
+    const [offerer, secondRecipient, fulfiller, feeRecipient] = accounts
+    const nftId = 1n
+    await testErc721.write.mint([offerer, nftId])
+
+    // The 50bp fee on the 200 wei total is 1 wei, and it has to come from
+    // one of the two items. Taking it from the 1 wei item leaves that item at
+    // zero, which Seaport rejects with MissingItemAmount.
+    const { executeAllActions } = await seaport.createOrder({
+      startTime: 0n,
+      offer: [
+        {
+          itemType: ItemType.ERC721,
+          token: testErc721.address,
+          identifier: nftId,
+        },
+      ],
+      consideration: [
+        { amount: 1n, recipient: offerer },
+        { amount: 199n, recipient: secondRecipient },
+      ],
+      fees: [{ recipient: feeRecipient, basisPoints: 50 }],
+    })
+    const order = await executeAllActions()
+
+    const { consideration } = order.parameters
+    expect(
+      consideration.every(item => item.startAmount > 0n || item.endAmount > 0n),
+    ).to.eq(true)
+    expect(
+      consideration.reduce((total, item) => total + item.startAmount, 0n),
+    ).to.eq(200n)
+
+    const { executeAllActions: fulfill } = await seaport.fulfillOrder({
+      order,
+      account: fulfiller,
+    })
+    await publicClient.waitForTransactionReceipt({ hash: await fulfill() })
+    expect(await testErc721.read.ownerOf([nftId])).to.eq(fulfiller)
+  })
+
   // Seaport asks the zone to authorize every fill of a restricted order made by
   // anyone but the zone itself (ZoneInteraction._isRestrictedAndCallerNotZone),
   // the offerer included. The zero address answers nothing.
