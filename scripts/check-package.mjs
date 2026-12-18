@@ -9,6 +9,7 @@ import {
   rmSync,
 } from "node:fs"
 import { createRequire } from "node:module"
+import { dirname, join } from "node:path"
 
 const pkg = JSON.parse(readFileSync("package.json", "utf8"))
 const require = createRequire(import.meta.url)
@@ -57,11 +58,19 @@ for (const entry of readdirSync("lib", {
 const smoke = "scripts/package-smoke"
 copyFileSync(`${smoke}/consumer.ts`, `${smoke}/consumer.mts`)
 copyFileSync(`${smoke}/consumer.ts`, `${smoke}/consumer.cts`)
+// Run tsc's own entry point with this node rather than through npx: on Windows
+// npx is npx.cmd, which execFileSync cannot start without a shell, so the check
+// failed there before type-checking anything.
+const typescriptPkg = require.resolve("typescript/package.json")
+const tsc = join(
+  dirname(typescriptPkg),
+  JSON.parse(readFileSync(typescriptPkg, "utf8")).bin.tsc,
+)
 try {
-  execFileSync("npx", ["tsc", "-p", smoke], { stdio: "pipe" })
+  execFileSync(process.execPath, [tsc, "-p", smoke], { stdio: "pipe" })
 } catch (error) {
   failures.push(
-    `the built declarations do not type-check for a consumer:\n${error.stdout}`,
+    `the built declarations do not type-check for a consumer:\n${error.stdout ?? error.message}`,
   )
 } finally {
   rmSync(`${smoke}/consumer.mts`)

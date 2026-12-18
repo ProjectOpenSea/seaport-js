@@ -16,6 +16,7 @@ import {
 } from "viem"
 import { generatePrivateKey, privateKeyToAddress } from "viem/accounts"
 import { ItemType, MAX_INT, NO_CONDUIT, OrderType } from "../src/constants"
+import { SeaportError } from "../src/errors"
 import { Seaport } from "../src/seaport"
 import type {
   ApprovalAction,
@@ -654,6 +655,201 @@ describeWithFixture("As a user I want to create an order", fixture => {
       )
 
       expect(isValid).to.be.true
+    })
+  })
+
+  it("drops a price item the fee deduction takes to zero, so the listing still fills", async () => {
+    const { seaport, testErc721, publicClient, accounts } = fixture
+    const [offerer, secondRecipient, fulfiller, feeRecipient] = accounts
+    const nftId = 1n
+    await testErc721.write.mint([offerer, nftId])
+
+    // The 50bp fee on the 200 wei total is 1 wei, and it has to come from
+    // one of the two items. Taking it from the 1 wei item leaves that item at
+    // zero, which Seaport rejects with MissingItemAmount.
+    const { executeAllActions } = await seaport.createOrder({
+      startTime: 0n,
+      offer: [
+        {
+          itemType: ItemType.ERC721,
+          token: testErc721.address,
+          identifier: nftId,
+        },
+      ],
+      consideration: [
+        { amount: 1n, recipient: offerer },
+        { amount: 199n, recipient: secondRecipient },
+      ],
+      fees: [{ recipient: feeRecipient, basisPoints: 50 }],
+    })
+    const order = await executeAllActions()
+
+    const { consideration } = order.parameters
+    expect(
+      consideration.every(item => item.startAmount > 0n || item.endAmount > 0n),
+    ).to.eq(true)
+    expect(
+      consideration.reduce((total, item) => total + item.startAmount, 0n),
+    ).to.eq(200n)
+
+    const { executeAllActions: fulfill } = await seaport.fulfillOrder({
+      order,
+      account: fulfiller,
+    })
+    await publicClient.waitForTransactionReceipt({ hash: await fulfill() })
+    expect(await testErc721.read.ownerOf([nftId])).to.eq(fulfiller)
+  })
+
+  for (const fees of [
+    undefined,
+    [{ recipient: zeroAddress, basisPoints: 10000 }],
+  ]) {
+    it(`refuses a negative price ${fees ? "with a 100% fee" : "with no fees"} instead of signing it`, async () => {
+      const { seaport, testErc721, accounts } = fixture
+      const [offerer, , , feeRecipient] = accounts
+      const nftId = 1n
+      await testErc721.write.mint([offerer, nftId])
+
+      const error = await seaport
+        .createOrder({
+          startTime: 0n,
+          offer: [
+            {
+              itemType: ItemType.ERC721,
+              token: testErc721.address,
+              identifier: nftId,
+            },
+          ],
+          consideration: [{ amount: -1n, recipient: offerer }],
+          fees: fees?.map(fee => ({ ...fee, recipient: feeRecipient })),
+        })
+        .then(({ executeAllActions }) => executeAllActions())
+        .then(
+          order => order,
+          (e: unknown) => e,
+        )
+      expect(error).to.be.instanceOf(SeaportError)
+      expect((error as SeaportError).code).to.eq("INVALID_AMOUNT")
+    })
+  }
+
+  // Seaport asks the zone to authorize every fill of a restricted order made by
+  // anyone but the zone itself (ZoneInteraction._isRestrictedAndCallerNotZone),
+  // the offerer included. The zero address answers nothing.
+  describe("a restricted order", () => {
+    const nftId = 1n
+
+    const restrictedListing = ({
+      zone,
+      allowPartialFills,
+    }: {
+      zone?: Address
+      allowPartialFills?: boolean
+    } = {}): CreateOrderInput => ({
+      startTime: 0n,
+      ...(zone ? { zone } : {}),
+      restrictedByZone: true,
+      allowPartialFills,
+      offer: [
+        {
+          itemType: ItemType.ERC721,
+          token: fixture.testErc721.address,
+          identifier: nftId,
+        },
+      ],
+      consideration: [
+        { amount: parseEther("1"), recipient: fixture.accounts[0] },
+      ],
+    })
+
+    const rejectsWithMissingZone = async (promise: Promise<unknown>) => {
+      const error = await promise.then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(error, "expected a SeaportError MISSING_ZONE").to.be.instanceOf(
+        SeaportError,
+      )
+      expect((error as SeaportError).code).to.eq("MISSING_ZONE")
+    }
+
+    beforeEach(async () => {
+      await fixture.testErc721.write.mint([fixture.accounts[0], nftId])
+    })
+
+    it("cannot be filled by anyone when its zone is the zero address", async () => {
+      const { seaport, accounts } = fixture
+      const [offerer, , fulfiller] = accounts
+
+      // Built unrestricted, then signed as restricted with no zone: the order
+      // createOrder would have returned before it checked for a zone.
+      const { actions, executeApprovals } = await seaport.createOrder({
+        ...restrictedListing(),
+        restrictedByZone: false,
+      })
+      await executeApprovals()
+      const createAction = actions[actions.length - 1] as CreateOrderAction
+      const parameters = {
+        ...createAction.orderComponents,
+        orderType: OrderType.FULL_RESTRICTED,
+      }
+      const order = {
+        parameters,
+        signature: await seaport.signOrder(parameters),
+      }
+
+      for (const account of [fulfiller, offerer]) {
+        const { executeAllActions } = await seaport.fulfillOrder({
+          order,
+          account,
+        })
+        await expect(executeAllActions()).to.be.revertedWithCustomError(
+          "InvalidRestrictedOrder",
+        )
+      }
+    })
+
+    it("is refused without a zone, whether or not it allows partial fills", async () => {
+      const { seaport } = fixture
+
+      await rejectsWithMissingZone(seaport.createOrder(restrictedListing()))
+      await rejectsWithMissingZone(
+        seaport.createOrder(restrictedListing({ allowPartialFills: true })),
+      )
+      await rejectsWithMissingZone(
+        seaport.createOrder(restrictedListing({ zone: zeroAddress })),
+      )
+    })
+
+    it("is refused without a zone in a bulk order", async () => {
+      const { seaport } = fixture
+
+      await rejectsWithMissingZone(
+        seaport.createBulkOrders([
+          { ...restrictedListing(), restrictedByZone: false },
+          restrictedListing(),
+        ]),
+      )
+    })
+
+    it("is still created and filled by its zone when it has one", async () => {
+      const { seaport, testErc721, publicClient, accounts } = fixture
+      const [, , zone] = accounts
+
+      const { executeAllActions } = await seaport.createOrder(
+        restrictedListing({ zone }),
+      )
+      const order = await executeAllActions()
+      expect(order.parameters.orderType).to.eq(OrderType.FULL_RESTRICTED)
+      expect(order.parameters.zone).to.eq(zone)
+
+      const { executeAllActions: fulfill } = await seaport.fulfillOrder({
+        order,
+        account: zone,
+      })
+      await publicClient.waitForTransactionReceipt({ hash: await fulfill() })
+
+      expect(await testErc721.read.ownerOf([nftId])).to.eq(zone)
     })
   })
 
