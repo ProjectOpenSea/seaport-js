@@ -7,6 +7,7 @@ import { balanceOf } from "./balance"
 import { getItemToCriteriaMap } from "./criteria"
 import {
   getSummedTokenAndIdentifierAmounts,
+  isErc721Item,
   type TimeBasedItemParams,
 } from "./item"
 import type { Reader } from "./reads"
@@ -83,10 +84,23 @@ export const getBalancesAndApprovals = async ({
       const criteria = itemToCriteria.get(item)
       // Read together so the reader sends both in one call. approvedItemAmount
       // answers MAX_INT for the native token, which needs no approval.
-      const [approvedAmount, balance] = await Promise.all([
-        approvedItemAmount(owner, item, operator, reader, criteria),
+      const [approved, balance] = await Promise.all([
+        approvedItemAmount(owner, item, operator, reader, criteria).then(
+          amount => ({ amount }),
+          (error: unknown) => ({ error }),
+        ),
         balanceOf(owner, item, reader, criteria),
       ])
+      // An ERC721 the owner does not hold fails the balance check whatever
+      // its approval, and OpenZeppelin's getApproved reverts for a token that
+      // does not exist.
+      if (
+        "error" in approved &&
+        !(isErc721Item(item.itemType) && balance === 0n)
+      ) {
+        throw approved.error
+      }
+      const approvedAmount = "error" in approved ? 0n : approved.amount
 
       return {
         token: item.token,

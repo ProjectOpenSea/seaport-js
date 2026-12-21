@@ -1,6 +1,8 @@
 import { expect } from "chai"
 import { seaportAbi } from "../src/abi"
+import { ItemType } from "../src/constants"
 import { SeaportError } from "../src/errors"
+import { getBalancesAndApprovals } from "../src/utils/balanceAndApprovalCheck"
 import { batchReads } from "../src/utils/reads"
 import { executeApprovals, getTransactionMethods } from "../src/utils/usecase"
 
@@ -17,6 +19,29 @@ const rejectsWithCode = async (promise: Promise<unknown>, code: string) => {
 
 const ADDRESS = "0x0000000000000000000000000000000000000001" as const
 const OPERATOR = "0x0000000000000000000000000000000000000002" as const
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const
+
+const erc721Reads = (reads: Record<string, () => Promise<unknown>>) =>
+  getBalancesAndApprovals({
+    owner: ADDRESS,
+    items: [
+      {
+        itemType: ItemType.ERC721,
+        token: OPERATOR,
+        identifierOrCriteria: 1n,
+        startAmount: 1n,
+        endAmount: 1n,
+      },
+    ],
+    criterias: [],
+    operator: OPERATOR,
+    reader: {
+      readContract: (({ functionName }: { functionName: string }) =>
+        reads[functionName]()) as any,
+      getBalance: async () => 0n,
+      batched: false,
+    },
+  })
 
 describe("Error paths that no other spec reaches", () => {
   const methods = (clients: Record<string, unknown>) =>
@@ -69,6 +94,32 @@ describe("Error paths that no other spec reaches", () => {
       "APPROVAL_REVERTED",
     )
     expect(sent).to.deep.eq(["first"])
+  })
+
+  it("rethrows a getApproved failure for an ERC721 the owner holds", async () => {
+    const boom = new Error("getApproved failed")
+    const error = await erc721Reads({
+      ownerOf: async () => ADDRESS,
+      isApprovedForAll: async () => false,
+      getApproved: async () => {
+        throw boom
+      },
+    }).catch((e: unknown) => e)
+
+    expect(error).to.eq(boom)
+  })
+
+  it("rethrows an ownerOf failure that is not a revert", async () => {
+    const boom = new Error("node unavailable")
+    const error = await erc721Reads({
+      ownerOf: async () => {
+        throw boom
+      },
+      isApprovedForAll: async () => false,
+      getApproved: async () => ZERO_ADDRESS,
+    }).catch((e: unknown) => e)
+
+    expect(error).to.eq(boom)
   })
 
   it("rejects every read of a batch when the multicall itself throws", async () => {

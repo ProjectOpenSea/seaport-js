@@ -11,6 +11,7 @@ remappings = [
   "seaport-core/=node_modules/seaport-core/",
   "seaport-types/=node_modules/seaport-types/",
   "@rari-capital/solmate/=node_modules/@rari-capital/solmate/",
+  "@openzeppelin/contracts/=node_modules/@openzeppelin/contracts/",
 ]
 
 [lint]
