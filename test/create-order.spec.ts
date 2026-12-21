@@ -512,6 +512,31 @@ describeWithFixture("As a user I want to create an order", fixture => {
       )
     })
 
+    it("throws if the offered ERC721 token does not exist and its getApproved reverts", async () => {
+      const { seaport, testErc1155, accounts } = fixture
+
+      // OpenZeppelin's getApproved reverts for a token that does not exist, as
+      // ownerOf does. An ERC1155 read as an ERC721 reverts on both.
+      const [offerer] = accounts
+      const createOrderInput = {
+        startTime: 0n,
+        endTime: MAX_INT,
+        salt: generateRandomSalt(),
+        offer: [
+          {
+            itemType: ItemType.ERC721,
+            token: testErc1155.address,
+            identifier: 404n,
+          },
+        ],
+        consideration: [{ amount: parseEther("10"), recipient: offerer }],
+      } as const
+
+      await expect(seaport.createOrder(createOrderInput)).to.be.rejectedWith(
+        "The offerer does not have the amount needed to create or fulfill.",
+      )
+    })
+
     it("throws if offerer does not have sufficient balances", async () => {
       const { seaport, testErc721, testErc20, accounts } = fixture
 
