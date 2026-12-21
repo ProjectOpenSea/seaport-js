@@ -10,8 +10,7 @@ import { type EIP712TypeDefinitions, getDefaultValue } from "./defaults"
 import { chunk, fillArray } from "./utils"
 
 type BulkOrderElements<T> =
-  | [T, T]
-  | [BulkOrderElements<T>, BulkOrderElements<T>]
+  [T, T] | [BulkOrderElements<T>, BulkOrderElements<T>]
 
 /**
  * A bulk order signature as Seaport reads it: the 64 or 65 byte signature, the
