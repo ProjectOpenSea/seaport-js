@@ -13,6 +13,7 @@ const CONTRACTS = [
   "TestERC20",
   "TestERC20USDC",
   "TestERC721",
+  "TestERC721OpenZeppelin",
   "TestERC1155",
   "TestERC1271Wallet",
   "TestERC1271RevertingWallet",
