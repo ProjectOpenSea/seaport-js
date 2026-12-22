@@ -1627,6 +1627,19 @@ export class Seaport {
       // deployed and immutable, so the empty case is translated here. A tag
       // that does have domains already reverts with DomainIndexOutOfRange and
       // is left to propagate untouched.
+      const revert =
+        error instanceof BaseError
+          ? error.walk(e => e instanceof ContractFunctionRevertedError)
+          : undefined
+
+      if (
+        !(revert instanceof ContractFunctionRevertedError) ||
+        revert.data?.errorName !== "Panic" ||
+        revert.data.args?.[0] !== 0x11n
+      ) {
+        throw error
+      }
+
       const totalDomains = await this.getNumberOfDomains(tag).catch(
         () => undefined,
       )
