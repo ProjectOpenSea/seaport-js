@@ -330,6 +330,14 @@ describe("shouldUseBasicFulfill", () => {
     expect(shouldUseBasicFulfill(listing.parameters, 0n)).to.equal(true)
   })
 
+  it("falls back to standard fulfill when the order has no offer items", () => {
+    const paymentRequest = makeOrder({
+      offer: [],
+      consideration: [nativeItem()],
+    })
+    expect(shouldUseBasicFulfill(paymentRequest.parameters, 0n)).to.equal(false)
+  })
+
   it("keeps a contract order off the basic path, whose basicOrderType only fits types 0 to 3", () => {
     expect(
       shouldUseBasicFulfill(
