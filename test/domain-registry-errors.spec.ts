@@ -72,13 +72,20 @@ describe("Domain registry error handling", () => {
     expect(reads).to.deep.eq(["getDomain"])
   })
 
-  it("preserves an unrelated contract panic", async () => {
-    const failure = panic(0x12n)
-    const { seaport, reads } = withFailure(failure)
+  it("explains an empty tag when the node strips the revert data", async () => {
+    const { seaport, reads } = withFailure(
+      new ContractFunctionRevertedError({
+        abi: domainRegistryAbi,
+        functionName: "getDomain",
+        message: "execution reverted",
+      }),
+    )
 
-    const received = await seaport.getDomain(tag, 0).catch(error => error)
-    expect(received === failure, "the original error is preserved").to.eq(true)
-    expect(reads).to.deep.eq(["getDomain"])
+    const error = await seaport.getDomain(tag, 0).catch(error => error)
+
+    expect(error).to.be.instanceOf(SeaportError)
+    expect(error.code).to.eq("DOMAIN_INDEX_OUT_OF_RANGE")
+    expect(reads).to.deep.eq(["getDomain", "getNumberOfDomains"])
   })
 
   it("still explains arithmetic underflow for an empty tag", async () => {
