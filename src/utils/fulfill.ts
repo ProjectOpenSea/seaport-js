@@ -898,7 +898,7 @@ export function fulfillAvailableOrders({
 
       // An entry Seaport skips (see getEntriesSeaportFills) transfers nothing,
       // so it adds nothing to what the fulfiller sends, owes or receives. It is
-      // still checked on its own below, as every entry is.
+      // still checked below, as every entry is.
       const seaportFillsEntry = entriesSeaportFills[index]
 
       if (seaportFillsEntry) {
@@ -947,6 +947,42 @@ export function fulfillAvailableOrders({
           }
         }
       }
+    },
+  )
+
+  // Seaport transfers every offer item in the batch before it collects any
+  // consideration, so what one entry pays the fulfiller can fund another: the
+  // proceeds of a bid can pay for a listing, and an NFT bought from a listing
+  // can be sold into a bid. Each entry is checked against the fulfiller's
+  // balance plus everything the entries Seaport fills pay them. An entry Seaport
+  // skips is not in that credit, so it is still credited its own offer.
+  const fulfillerBalancesAfterBatchOffers = fulfillerBalancesAndApprovals.map(
+    entry => ({
+      ...entry,
+      balance:
+        entry.balance +
+        (cumulativeReceivedAmounts[entry.token.toLowerCase()]?.[
+          String(entry.identifierOrCriteria)
+        ] ?? 0n),
+    }),
+  )
+
+  ordersMetadataWithAdjustedFills.forEach(
+    (
+      {
+        order,
+        tips,
+        offerCriteria,
+        considerationCriteria,
+        offererBalancesAndApprovals,
+        offererOperator,
+      },
+      index,
+    ) => {
+      const considerationIncludingTips = [
+        ...order.parameters.consideration,
+        ...tips,
+      ]
 
       const insufficientApprovals = validateStandardFulfillBalancesAndApprovals(
         {
@@ -955,11 +991,17 @@ export function fulfillAvailableOrders({
           offerCriteria,
           considerationCriteria,
           offererBalancesAndApprovals,
-          fulfillerBalancesAndApprovals,
-          timeBasedItemParams,
+          fulfillerBalancesAndApprovals: fulfillerBalancesAfterBatchOffers,
+          timeBasedItemParams: {
+            startTime: order.parameters.startTime,
+            endTime: order.parameters.endTime,
+            currentBlockTimestamp,
+            ascendingAmountTimestampBuffer,
+          },
           offererOperator,
           fulfillerOperator,
-          offerItemsGoToFulfiller,
+          offerItemsGoToFulfiller:
+            offerItemsGoToFulfiller && !entriesSeaportFills[index],
         },
       )
 

@@ -325,14 +325,12 @@ export const validateBasicFulfillBalancesAndApprovals = ({
  * balances, so a fulfiller who can afford each order individually but not all
  * of them together was handed a transaction that cannot succeed, with no error.
  *
- * Currency the batch pays the fulfiller is credited, because it is load-bearing:
+ * What the batch pays the fulfiller is credited, because it is load-bearing:
  * accepting a bid means its ERC20 fee items sit in the consideration the
- * fulfiller owes while being funded by the bid's own ERC20 offer. The per-order
- * check handles that by crediting each order's offer before checking its
- * consideration, and this has to match, or every offer-fulfillment batch would
- * be rejected. Note the credit is batch-wide while the per-order check is
- * per-order, so this is the looser of the two and cannot reject anything the
- * per-order check accepts for a reason other than the batch total.
+ * fulfiller owes while being funded by the bid's own ERC20 offer. Seaport
+ * transfers every offer item in the batch before it collects any consideration,
+ * so the credit is batch-wide, as it is in the per-order check; this one adds
+ * up what every order owes.
  *
  * Every token Seaport transfers from the fulfiller is covered: an ERC20, and an
  * ERC721 or ERC1155 the fulfiller sells to more than one bid. Native balances
