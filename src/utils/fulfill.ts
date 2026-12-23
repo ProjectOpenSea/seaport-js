@@ -119,7 +119,7 @@ export const shouldUseBasicFulfill = (
   }
 
   // 2. Must be single offer and at least one consideration
-  if (offer.length > 1 || consideration.length === 0) {
+  if (offer.length !== 1 || consideration.length === 0) {
     return false
   }
 
