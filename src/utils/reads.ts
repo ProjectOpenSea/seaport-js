@@ -1,4 +1,5 @@
-import type { Address, ContractFunctionParameters } from "viem"
+import type { Address, CallParameters, ContractFunctionParameters } from "viem"
+import { readContract as readContractAction } from "viem/actions"
 import type { SeaportConfig } from "../types"
 
 /** The reads an operation makes: contract reads and native balances. */
@@ -47,13 +48,29 @@ export const batchReads = (
     }
   }
 
+  // A client with viem's own multicall batching enabled would otherwise
+  // batch the individual reads again, including retries after a failed
+  // Multicall3 call. Keep viem's ABI encoding and error handling, but
+  // disable automatic batching on the underlying call for these reads.
+  const directClient = publicClient.batch?.multicall
+    ? {
+        ...publicClient,
+        call: (params: CallParameters) =>
+          publicClient.call({ ...params, batch: false }),
+      }
+    : undefined
+  const readDirectly = (call: Queued["call"]) =>
+    directClient
+      ? readContractAction(directClient, call)
+      : publicClient.readContract(call)
+
   let queue: Queued[] = []
   const flush = async () => {
     const batch = queue
     queue = []
     if (batch.length === 1) {
       const [{ call, resolve, reject }] = batch
-      publicClient.readContract(call).then(resolve, reject)
+      readDirectly(call).then(resolve, reject)
       return
     }
     try {
@@ -72,7 +89,7 @@ export const batchReads = (
       // fails, if it does, with its own error.
       if (results.every(read => read.status === "failure")) {
         for (const { call, resolve, reject } of batch) {
-          publicClient.readContract(call).then(resolve, reject)
+          readDirectly(call).then(resolve, reject)
         }
         return
       }

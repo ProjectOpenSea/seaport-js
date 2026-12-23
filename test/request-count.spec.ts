@@ -2,6 +2,7 @@ import { expect } from "chai"
 import {
   type Address,
   ContractFunctionExecutionError,
+  ContractFunctionRevertedError,
   createPublicClient,
   createWalletClient,
   type Hex,
@@ -313,5 +314,87 @@ describeWithFixture("Each operation batches its contract reads", fixture => {
     ])
     expect(owner).to.equal(offerer)
     expect(approvedForAll).to.equal(true)
+  })
+
+  it("falls back to direct reads when viem also batches calls and Multicall3 has no code", async () => {
+    const targets: string[] = []
+    const transport = http(process.env.SEAPORT_JS_RPC_URL, {
+      batch: false,
+      onFetchRequest: async request => {
+        const body = await request.clone().json()
+        if (body.method === "eth_call") {
+          targets.push(body.params[0].to.toLowerCase())
+        }
+      },
+    })
+    const chain = {
+      ...fixture.chain,
+      contracts: {
+        multicall3: {
+          address: "0x000000000000000000000000000000000000dEaD" as Address,
+        },
+      },
+    }
+    const publicClient = createPublicClient({
+      chain,
+      transport,
+      batch: { multicall: true },
+    })
+    const reader = batchReads(publicClient)
+    const { testErc721, seaportContract } = fixture
+
+    const [owner, approvedForAll] = await Promise.all([
+      reader.readContract({
+        address: testErc721.address,
+        abi: erc721Abi,
+        functionName: "ownerOf",
+        args: [1n],
+      }),
+      reader.readContract({
+        address: testErc721.address,
+        abi: erc721Abi,
+        functionName: "isApprovedForAll",
+        args: [offerer, seaportContract.address],
+      }),
+    ])
+    expect(owner).to.equal(offerer)
+    expect(approvedForAll).to.equal(true)
+    const token = testErc721.address.toLowerCase()
+    expect(targets).to.deep.eq([
+      chain.contracts.multicall3.address.toLowerCase(),
+      token,
+      token,
+    ])
+
+    // The single queued read should also bypass automatic multicall.
+    targets.length = 0
+    expect(
+      await reader.readContract({
+        address: testErc721.address,
+        abi: erc721Abi,
+        functionName: "ownerOf",
+        args: [1n],
+      }),
+    ).to.equal(offerer)
+    expect(targets).to.deep.eq([token])
+    // If the direct call really reverts, retain the per-contract viem error.
+    targets.length = 0
+    const error = await reader
+      .readContract({
+        address: testErc721.address,
+        abi: erc721Abi,
+        functionName: "ownerOf",
+        args: [999n],
+      })
+      .catch((error: unknown) => error)
+    expect(error).to.be.instanceOf(ContractFunctionExecutionError)
+    if (!(error instanceof ContractFunctionExecutionError)) {
+      throw new Error("expected the contract read to revert")
+    }
+    expect(
+      error.walk(e => e instanceof ContractFunctionRevertedError),
+    ).to.be.instanceOf(ContractFunctionRevertedError)
+    expect(targets).to.deep.eq([token])
+    expect(publicClient.batch?.multicall).to.eq(true)
   })
 })
