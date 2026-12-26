@@ -83,6 +83,7 @@ import { getOrderHash, toTypedOrderComponents } from "./utils/hash"
 import {
   getSummedTokenAndIdentifierAmounts,
   isCurrencyItem,
+  isErc20Item,
 } from "./utils/item"
 import {
   areAllCurrenciesSame,
@@ -411,10 +412,13 @@ export class Seaport {
     const allOrderComponents: OrderComponents[] = []
 
     // An ERC20 allowance is shared by every order in the batch that spends
-    // through the same operator, so approvals are computed from the batch's
-    // summed offer per operator. Checking orders one at a time misses a batch
-    // whose existing allowance covers each order but not their total.
-    const offersByOperator = new Map<
+    // through the same operator, so ERC20 approvals are computed from the
+    // batch's summed offer per operator. Checking orders one at a time misses
+    // a batch whose existing allowance covers each order but not their total.
+    // NFT approvals are not additive across orders: an ERC721 approved by id
+    // (`getApproved`) has an approvedAmount of 1, so summing two listings of
+    // the same token would ask for 2 and treat it as unapproved.
+    const erc20OffersByOperator = new Map<
       string,
       {
         operator: Address
@@ -422,9 +426,11 @@ export class Seaport {
         balancesAndApprovals: BalancesAndApprovals
       }
     >()
+    const nonErc20InsufficientApprovals: InsufficientApprovals = []
 
     // Built concurrently; the batch's approval actions are computed below from
-    // the summed offers, so the per-order ones are not built at all.
+    // per-order NFT approvals and per-operator summed ERC20 offers, so the
+    // per-order actions are not built at all.
     const formattedOrders = await Promise.all(
       createOrderInput.map(input =>
         this._formatOrder(
@@ -440,6 +446,7 @@ export class Seaport {
 
     for (const {
       orderComponents,
+      insufficientApprovals,
       operator,
       balancesAndApprovals,
     } of formattedOrders) {
@@ -451,30 +458,49 @@ export class Seaport {
         continue
       }
 
-      const batch = offersByOperator.get(operator.toLowerCase()) ?? {
-        operator,
-        offer: [],
-        balancesAndApprovals: [],
+      for (const approval of insufficientApprovals) {
+        if (!isErc20Item(approval.itemType)) {
+          nonErc20InsufficientApprovals.push(approval)
+        }
       }
-      batch.offer.push(...orderComponents.offer)
-      batch.balancesAndApprovals.push(...balancesAndApprovals)
-      offersByOperator.set(operator.toLowerCase(), batch)
+
+      const erc20Offer = orderComponents.offer.filter(({ itemType }) =>
+        isErc20Item(itemType),
+      )
+      if (erc20Offer.length > 0) {
+        const batch = erc20OffersByOperator.get(operator.toLowerCase()) ?? {
+          operator,
+          offer: [],
+          balancesAndApprovals: [],
+        }
+        batch.offer.push(...erc20Offer)
+        batch.balancesAndApprovals.push(
+          ...balancesAndApprovals.filter(({ itemType }) =>
+            isErc20Item(itemType),
+          ),
+        )
+        erc20OffersByOperator.set(operator.toLowerCase(), batch)
+      }
     }
 
-    const batchInsufficientApprovals = this.config
-      .balanceAndApprovalChecksOnOrderCreation
-      ? [...offersByOperator.values()].flatMap(
-          ({ operator, offer, balancesAndApprovals }) =>
-            getInsufficientBalanceAndApprovalAmounts({
-              balancesAndApprovals,
-              tokenAndIdentifierAmounts: getSummedTokenAndIdentifierAmounts({
-                items: offer,
-                criterias: [],
-              }),
-              operator,
-            }).insufficientApprovals,
-        )
-      : []
+    const erc20InsufficientApprovals = [
+      ...erc20OffersByOperator.values(),
+    ].flatMap(
+      ({ operator, offer, balancesAndApprovals }) =>
+        getInsufficientBalanceAndApprovalAmounts({
+          balancesAndApprovals,
+          tokenAndIdentifierAmounts: getSummedTokenAndIdentifierAmounts({
+            items: offer,
+            criterias: [],
+          }),
+          operator,
+        }).insufficientApprovals,
+    )
+
+    const batchInsufficientApprovals = [
+      ...nonErc20InsufficientApprovals,
+      ...erc20InsufficientApprovals,
+    ]
 
     this._assertSignerCanApprove(
       signer,
@@ -647,6 +673,7 @@ export class Seaport {
     ]
 
     const approvalActions: ApprovalAction[] = []
+    let insufficientApprovals: InsufficientApprovals = []
     // Only the balance and approval checks need the conduit's address. Seaport
     // resolves the conduit from its key onchain, so with the checks off an
     // order can use a conduit this instance has no mapping for.
@@ -686,7 +713,7 @@ export class Seaport {
     }
 
     if (operator !== undefined) {
-      const insufficientApprovals = validateOfferBalancesAndApprovals({
+      insufficientApprovals = validateOfferBalancesAndApprovals({
         offer: offerItems,
         criterias: [],
         balancesAndApprovals,
@@ -720,7 +747,13 @@ export class Seaport {
       }
     }
 
-    return { orderComponents, approvalActions, operator, balancesAndApprovals }
+    return {
+      orderComponents,
+      approvalActions,
+      insufficientApprovals,
+      operator,
+      balancesAndApprovals,
+    }
   }
 
   /**
