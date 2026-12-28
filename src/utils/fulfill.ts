@@ -24,6 +24,7 @@ import type {
   OrderStatus,
   OrderUseCase,
   OrderWithCounter,
+  TipInputItem,
   TransactionOverrides,
 } from "../types"
 import { getApprovalActions, getApprovalDedupKey } from "./approval"
@@ -49,6 +50,7 @@ import {
 } from "./item"
 import {
   areAllCurrenciesSame,
+  mapInputItemToOfferItem,
   mapOrderAmountsFromFilledStatus,
   mapOrderAmountsFromUnitsToFill,
   mapTipAmountsFromFilledStatus,
@@ -504,6 +506,7 @@ export function fulfillStandardOrder(
   })[zeroAddress]?.["0"]
 
   const insufficientApprovals = validateStandardFulfillBalancesAndApprovals({
+    orderType: order.parameters.orderType,
     offer,
     consideration: considerationIncludingTips,
     offerCriteria,
@@ -938,7 +941,10 @@ export function fulfillAvailableOrders({
         },
       })
 
-      if (seaportFillsEntry) {
+      if (
+        seaportFillsEntry &&
+        order.parameters.orderType !== OrderType.CONTRACT
+      ) {
         offeredByOrder.push({
           offerer: order.parameters.offerer,
           operator: offererOperator,
@@ -997,6 +1003,7 @@ export function fulfillAvailableOrders({
 
       const insufficientApprovals = validateStandardFulfillBalancesAndApprovals(
         {
+          orderType: order.parameters.orderType,
           offer: order.parameters.offer,
           consideration: considerationIncludingTips,
           offerCriteria,
@@ -1243,6 +1250,51 @@ export function generateFulfillOrdersFulfillments(
 }
 
 /**
+ * Maps tips to consideration items. A tip that is zero for the whole order
+ * pays nobody, and Seaport rejects it with MissingItemAmount, so it is dropped
+ * the way createOrder drops a fee that rounds to zero.
+ */
+export const mapTipsToConsiderationItems = (
+  tips: readonly TipInputItem[],
+): ConsiderationItem[] =>
+  tips
+    .map(tip => ({ ...mapInputItemToOfferItem(tip), recipient: tip.recipient }))
+    .filter(({ startAmount, endAmount }) => {
+      if (
+        typeof startAmount !== "bigint" ||
+        typeof endAmount !== "bigint" ||
+        startAmount < 0n ||
+        endAmount < 0n
+      ) {
+        throw new SeaportError(
+          "INVALID_AMOUNT",
+          "Tip amounts must be bigints and cannot be negative",
+        )
+      }
+      return startAmount !== 0n || endAmount !== 0n
+    })
+
+/**
+ * Rejects an order that offers the native token. Seaport cannot pull it from
+ * the offerer, so filling one reverts with InvalidNativeOfferItem, and in a
+ * batch that takes every other order down too. matchOrders can fill one,
+ * because its caller supplies the value. A contract order can offer it.
+ */
+export const assertNoNativeOffer = ({
+  parameters: { offer, orderType },
+}: Pick<Order, "parameters">) => {
+  if (
+    orderType !== OrderType.CONTRACT &&
+    offer.some(({ itemType }) => itemType === ItemType.NATIVE)
+  ) {
+    throw new SeaportError(
+      "NATIVE_OFFER_UNSUPPORTED",
+      "An order that offers the native token can only be filled with matchOrders or matchAdvancedOrders. Offer a wrapped token such as WETH instead.",
+    )
+  }
+}
+
+/**
  * Rejects criteria-based tips.
  *
  * Tips are appended to the submitted order's consideration array, but criteria
@@ -1275,6 +1327,16 @@ export function assertNoCriteriaTips(tips: ConsiderationItem[]) {
  * check in mapOrderAmountsFromUnitsToFill. Settle it before any of that runs.
  */
 export const assertUnitsToFillIsPositive = (unitsToFill?: bigint) => {
+  // An untyped caller can pass a number or a string, which only fails later
+  // with a TypeError from mixing it with a bigint. Zero and below keep the
+  // more specific message whatever their type.
+  if (
+    unitsToFill != null &&
+    typeof unitsToFill !== "bigint" &&
+    !(unitsToFill <= 0n)
+  ) {
+    throw new SeaportError("INVALID_UNITS", "Units to fill must be a bigint")
+  }
   if (unitsToFill != null && unitsToFill <= 0n) {
     throw new SeaportError(
       "INVALID_UNITS",

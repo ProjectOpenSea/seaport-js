@@ -67,12 +67,15 @@ import {
 } from "./utils/balanceAndApprovalCheck"
 import { getBulkOrderTree } from "./utils/eip712/bulk-orders"
 import {
+  assertNoNativeOffer,
   assertUnitsToFillIsPositive,
   type FulfillOrdersMetadata,
   fulfillAvailableOrders,
   fulfillBasicOrder,
   fulfillStandardOrder,
   hasExtraData,
+  hasOrderExpired,
+  mapTipsToConsiderationItems,
   offerItemsLandWithFulfiller,
   type SeaportFunctionResult,
   scaleOrderStatusToMaxUnits,
@@ -1292,6 +1295,7 @@ export class Seaport {
     }
 
     assertUnitsToFillIsPositive(unitsToFill)
+    assertNoNativeOffer(order)
 
     const { parameters: orderParameters } = order
     const { offerer, offer, consideration } = orderParameters
@@ -1303,10 +1307,7 @@ export class Seaport {
 
     const fulfillerOperator = this._getConduit(conduitKey)
 
-    const tipConsiderationItems = tips.map(tip => ({
-      ...mapInputItemToOfferItem(tip),
-      recipient: tip.recipient,
-    }))
+    const tipConsiderationItems = mapTipsToConsiderationItems(tips)
 
     // Every read goes out together; see batchReads.
     const reader = batchReads(this.publicClient)
@@ -1348,6 +1349,13 @@ export class Seaport {
       order,
       orderStatus,
     )
+
+    if (hasOrderExpired(sanitizedOrder, currentBlock.timestamp)) {
+      throw new SeaportError(
+        "ORDER_EXPIRED",
+        `The order expired at ${sanitizedOrder.parameters.endTime}.`,
+      )
+    }
 
     const timeBasedItemParams = {
       startTime: sanitizedOrder.parameters.startTime,
@@ -1463,8 +1471,9 @@ export class Seaport {
       )
     }
 
-    for (const { unitsToFill } of fulfillOrderDetails) {
+    for (const { order, unitsToFill } of fulfillOrderDetails) {
       assertUnitsToFillIsPositive(unitsToFill)
+      assertNoNativeOffer(order)
     }
 
     const fulfiller = this._getAccount(account)
@@ -1487,10 +1496,7 @@ export class Seaport {
       order.parameters.consideration.map(item => ({ ...item })),
     )
     const allTipItems = fulfillOrderDetails.map(({ tips = [] }) =>
-      tips.map(tip => ({
-        ...mapInputItemToOfferItem(tip),
-        recipient: tip.recipient,
-      })),
+      mapTipsToConsiderationItems(tips),
     )
     const allOfferCriteria = fulfillOrderDetails.flatMap(
       ({ offerCriteria = [] }) => offerCriteria,
