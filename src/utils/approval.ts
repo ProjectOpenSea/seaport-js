@@ -12,6 +12,13 @@ import { isErc721Item, isErc1155Item } from "./item"
 import type { Reader } from "./reads"
 import { type Clients, getTransactionMethods } from "./usecase"
 
+/**
+ * Mainnet USDT. Its `approve` reverts when both the current allowance and the
+ * new one are non-zero, so an allowance has to be set to zero before it can be
+ * raised.
+ */
+const USDT_ADDRESS: Address = "0xdAC17F958D2ee523a2206206994597C13D831ec7"
+
 export const approvedItemAmount = async (
   owner: Address,
   item: Item,
@@ -106,7 +113,9 @@ export const getApprovalDedupKey = (
 }
 
 /**
- * Get approval actions given a list of insufficient approvals.
+ * Get approval actions given a list of insufficient approvals. Each approval is
+ * one action, except that a USDT allowance that is too low but not zero is
+ * first reset to zero by an action of its own.
  */
 export function getApprovalActions(
   insufficientApprovals: InsufficientApprovals,
@@ -129,15 +138,25 @@ export function getApprovalActions(
       return true
     })
     .reverse()
-    .map(
+    .flatMap(
       ({
         token,
         operator,
         itemType,
         identifierOrCriteria,
+        approvedAmount,
         requiredApprovedAmount,
-      }): ApprovalAction => {
+      }): ApprovalAction[] => {
         const isErc1155 = isErc1155Item(itemType)
+        const approveErc20 = (amount: bigint) =>
+          getTransactionMethods({
+            clients,
+            account,
+            address: token,
+            abi: erc20Abi,
+            functionName: "approve",
+            args: [operator, amount],
+          })
         const transactionMethods =
           isErc721Item(itemType) || isErc1155
             ? exactApproval && !isErc1155
@@ -158,27 +177,27 @@ export function getApprovalActions(
                   functionName: "setApprovalForAll",
                   args: [operator, true],
                 })
-            : getTransactionMethods({
-                clients,
-                account,
-                address: token,
-                abi: erc20Abi,
-                functionName: "approve",
-                args: [
-                  operator,
-                  exactApproval ? requiredApprovedAmount : MAX_INT,
-                ],
-              })
+            : approveErc20(exactApproval ? requiredApprovedAmount : MAX_INT)
 
-        return {
+        const toAction = (
+          methods: typeof transactionMethods,
+        ): ApprovalAction => ({
           type: "approval",
           token,
           identifierOrCriteria,
           itemType,
           operator,
-          transactionMethods:
-            transactionMethods as ApprovalAction["transactionMethods"],
-        }
+          transactionMethods: methods as ApprovalAction["transactionMethods"],
+        })
+
+        const needsReset =
+          itemType === ItemType.ERC20 &&
+          approvedAmount > 0n &&
+          isAddressEqual(token, USDT_ADDRESS)
+
+        return needsReset
+          ? [toAction(approveErc20(0n)), toAction(transactionMethods)]
+          : [toAction(transactionMethods)]
       },
     )
 }
