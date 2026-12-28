@@ -1,5 +1,5 @@
 import type { Address } from "viem"
-import { ItemType, OrderType } from "../constants"
+import { ItemType, MAX_INT, OrderType } from "../constants"
 import { SeaportError } from "../errors"
 import type { InputCriteria, Item, OrderParameters } from "../types"
 import { approvedItemAmount } from "./approval"
@@ -100,7 +100,17 @@ export const getBalancesAndApprovals = async ({
       ) {
         throw approved.error
       }
-      const approvedAmount = "error" in approved ? 0n : approved.amount
+      // An ERC721 approved by id is approved by whoever holds it, and a transfer
+      // clears that approval. For a token the owner does not hold it is someone
+      // else's, such as the seller's of a listing filled in the same batch as a
+      // bid for the token, so only an approval of the collection counts.
+      const isOtherOwnersApproval =
+        isErc721Item(item.itemType) &&
+        balance === 0n &&
+        "amount" in approved &&
+        approved.amount !== MAX_INT
+      const approvedAmount =
+        "error" in approved || isOtherOwnersApproval ? 0n : approved.amount
 
       return {
         token: item.token,
