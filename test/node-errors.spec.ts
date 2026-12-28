@@ -3,6 +3,9 @@ import {
   type Address,
   createPublicClient,
   custom,
+  erc721Abi,
+  getContractError,
+  InternalRpcError,
   toFunctionSelector,
 } from "viem"
 import { ItemType } from "../src/constants"
@@ -10,6 +13,22 @@ import { SeaportError } from "../src/errors"
 import { Seaport } from "../src/seaport"
 import { getTagFromDomain } from "../src/utils/usecase"
 import { describeWithFixture } from "./utils/setup"
+
+// Older viem versions drop the node's error from the revert they report, which
+// leaves nothing to tell the two apart by.
+const viemKeepsNodeError =
+  getContractError(
+    new InternalRpcError(
+      Object.assign(new Error("upstream timeout"), {
+        code: InternalRpcError.code,
+      }),
+    ),
+    {
+      abi: erc721Abi,
+      args: [],
+      functionName: "ownerOf",
+    },
+  ).walk(e => e instanceof InternalRpcError) !== null
 
 type NodeError = { code: number; message: string; data?: string }
 
@@ -97,7 +116,8 @@ describeWithFixture("A node error is not read as a revert", fixture => {
       { account: offerer },
     )
 
-  it("does not report a missing balance when ownerOf fails in the node", async () => {
+  it("does not report a missing balance when ownerOf fails in the node", async function () {
+    if (!viemKeepsNodeError) this.skip()
     const { seaport } = withNodeError("ownerOf(uint256)", internal)
     const error = await failure(listing(seaport))
     expect(error).to.be.instanceOf(Error)
@@ -105,7 +125,8 @@ describeWithFixture("A node error is not read as a revert", fixture => {
     expect((error as Error).message).to.contain("upstream timeout")
   })
 
-  it("does not report an empty tag when getDomain fails in the node", async () => {
+  it("does not report an empty tag when getDomain fails in the node", async function () {
+    if (!viemKeepsNodeError) this.skip()
     const { seaport, calls } = withNodeError(
       "getDomain(bytes4,uint256)",
       internal,

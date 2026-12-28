@@ -9,7 +9,8 @@ import {
  * every -32603 (internal error) as a ContractFunctionRevertedError, including
  * a node that failed before running the call, so the class alone does not say.
  * Some nodes do use -32603 for a revert, and some leave out its data, so
- * without data the node's message decides.
+ * without data the node's message decides. Older viem versions drop the node's
+ * error, and there every ContractFunctionRevertedError counts as a revert.
  */
 export const isExecutionRevert = (error: unknown): boolean => {
   if (!(error instanceof BaseError)) {
