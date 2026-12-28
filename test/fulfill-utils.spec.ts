@@ -330,6 +330,28 @@ describe("shouldUseBasicFulfill", () => {
     expect(shouldUseBasicFulfill(listing.parameters, 0n)).to.equal(true)
   })
 
+  it("uses basic fulfill when an ERC20 bid starts with the NFT", () => {
+    const bid = makeOrder({
+      offer: [erc20Item(100n)],
+      consideration: [
+        { ...erc721Item(), recipient: OFFERER },
+        { ...erc20Item(10n), recipient: OFFERER },
+      ],
+    })
+    expect(shouldUseBasicFulfill(bid.parameters, 0n)).to.equal(true)
+  })
+
+  it("falls back to standard fulfill when an ERC20 bid starts with an ERC20 consideration item", () => {
+    const bid = makeOrder({
+      offer: [erc20Item(100n)],
+      consideration: [
+        { ...erc20Item(10n), recipient: OFFERER },
+        { ...erc721Item(), recipient: OFFERER },
+      ],
+    })
+    expect(shouldUseBasicFulfill(bid.parameters, 0n)).to.equal(false)
+  })
+
   it("falls back to standard fulfill when the order has no offer items", () => {
     const paymentRequest = makeOrder({
       offer: [],

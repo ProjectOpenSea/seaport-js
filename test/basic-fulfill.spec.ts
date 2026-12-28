@@ -1,5 +1,6 @@
 import { expect } from "chai"
-import { type Address, parseEther } from "viem"
+import { type Address, decodeFunctionData, parseEther } from "viem"
+import { seaportAbi } from "../src/abi"
 import { ItemType, MAX_INT } from "../src/constants"
 import type { CreateOrderInput, CurrencyItem } from "../src/types"
 import {
@@ -350,6 +351,51 @@ describeWithFixture(
             // 2.5% fee
             fees: [{ recipient: zone, basisPoints: 250 }],
           }
+        })
+
+        it("fulfills an ERC20 bid with its rebate before the NFT", async () => {
+          const { seaport, publicClient, testErc20, testErc721 } = fixture
+          const rebate = parseEther("1")
+          const order = await (
+            await seaport.createOrder(
+              {
+                ...standardCreateOrderInput,
+                fees: [],
+                consideration: [
+                  {
+                    token: testErc20.address,
+                    amount: rebate,
+                    recipient: offerer,
+                  },
+                  ...standardCreateOrderInput.consideration,
+                ],
+              },
+              { account: offerer },
+            )
+          ).executeAllActions()
+
+          const { actions, executeAllActions } = await seaport.fulfillOrder({
+            order,
+            account: fulfiller,
+          })
+
+          const action = actions[actions.length - 1]
+          expect(action.type).to.eq("exchange")
+          const transaction = await action.transactionMethods.buildTransaction()
+          expect(
+            decodeFunctionData({ abi: seaportAbi, data: transaction.data })
+              .functionName,
+          ).to.eq("fulfillOrder")
+
+          const receipt = await publicClient.waitForTransactionReceipt({
+            hash: await executeAllActions(),
+          })
+          expect(receipt.status).to.eq("success")
+          expect(await testErc721.read.ownerOf([nftId])).to.eq(offerer)
+          expect(await testErc20.read.balanceOf([offerer])).to.eq(rebate)
+          expect(await testErc20.read.balanceOf([fulfiller])).to.eq(
+            parseEther("10") - rebate,
+          )
         })
 
         it("ERC20 <=> ERC721", async () => {

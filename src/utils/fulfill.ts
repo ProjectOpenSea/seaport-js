@@ -170,6 +170,17 @@ export const shouldUseBasicFulfill = (
 
   const [firstConsideration, ...restConsideration] = considerationIncludingTips
 
+  // BasicOrderParameters can only encode the supported offer/first
+  // consideration type pairs. An ERC20 bid, for example, must put the NFT
+  // first, not an ERC20 rebate.
+  if (
+    offerAndConsiderationFulfillmentMapping[offer[0].itemType]?.[
+      firstConsideration.itemType
+    ] === undefined
+  ) {
+    return false
+  }
+
   // 7. First consideration item must contain the offerer as the recipient
   const firstConsiderationRecipientIsNotOfferer = !isAddressEqual(
     firstConsideration.recipient,
