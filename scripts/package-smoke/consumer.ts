@@ -8,6 +8,8 @@ import {
   orderToJson,
   Seaport,
   SeaportError,
+  type SeaportFunctionResult,
+  type TimeBasedItemParams,
 } from "@opensea/seaport-js"
 import type { seaportAbi } from "@opensea/seaport-js/abi"
 import {
@@ -59,7 +61,13 @@ const fulfillBasicOrder: Extract<
   { type: "function" }
 >["name"] = "fulfillBasicOrder"
 
+// Types that appear in public signatures have to be importable.
+const validated: SeaportFunctionResult<"validate"> = true
+const ascendingBuffer: TimeBasedItemParams["ascendingAmountTimestampBuffer"] = 300
+
 export const used = [
+  validated,
+  ascendingBuffer,
   seaportAbiIsTyped,
   seaportIsTyped,
   seaport.seaportAddress,

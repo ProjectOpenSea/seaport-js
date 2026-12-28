@@ -304,7 +304,10 @@ export class Seaport {
    * @param input.conduitKey The conduit key to derive where to source your approvals from. Defaults to the
    *                         `defaultConduitKey` setting, which is zero (Seaport itself) unless configured.
    * @param input.zone The zone of the order. Defaults to the zero address.
-   * @param input.startTime The start time of the order. Defaults to the current unix time.
+   * @param input.zoneHash A hash the zone receives with each fill. Defaults to the zero hash.
+   * @param input.startTime The start time of the order. Defaults to the local clock's current unix time. Seaport compares
+   *                        it with the block time, so a fill right after creation can revert with `InvalidTime` when
+   *                        the chain is behind; pass an earlier time to avoid that.
    * @param input.endTime The end time of the order. Defaults to "never end".
    *                      It is HIGHLY recommended to pass in an explicit end time
    * @param input.offer The items you are willing to offer. This is a condensed version of the Seaport struct OfferItem for convenience.
@@ -811,7 +814,7 @@ export class Seaport {
    *
    * @param input
    * @param input.allowPartialFills Whether or not the order can be partially filled
-   * @param input.restrictedByZone Whether or not the order can only be filled/cancelled by the zone
+   * @param input.restrictedByZone Whether the zone must authorize every fill it does not make itself
    * @returns the order type
    */
   private _getOrderTypeFromOrderOptions({
@@ -1191,7 +1194,7 @@ export class Seaport {
 
   /**
    * Fulfills an order through either the basic method or the standard method
-   * Units to fill are denominated by the max possible size of the order, which is the greatest common denominator (GCD).
+   * Units to fill are denominated by the max possible size of the order, which is the greatest common divisor (GCD).
    * We expose a helper to get this: getMaximumSizeForOrder
    * i.e. If the maximum size of an order is 4, supplying 2 as the units to fulfill will fill half of the order.
    * @param input.order The standard order struct
@@ -1604,7 +1607,7 @@ export class Seaport {
   }
 
   /**
-   * Set a domain on the canonical domain registry.
+   * Set a domain on the configured domain registry (`domainRegistryAddress`).
    * @param domain The domain to set
    * @param options.account the account to send from. Defaults to the wallet client's account.
    * @param options.overrides transaction overrides

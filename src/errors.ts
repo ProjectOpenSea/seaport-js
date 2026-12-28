@@ -1,4 +1,4 @@
-/** Why seaport-js refused a call before reaching the chain. */
+/** Why seaport-js refused a call. See `SeaportError`. */
 export type SeaportErrorCode =
   | "MISSING_PUBLIC_CLIENT"
   | "MISSING_WALLET_CLIENT"
@@ -33,10 +33,12 @@ export type SeaportErrorCode =
   | "DOMAIN_INDEX_OUT_OF_RANGE"
 
 /**
- * A check seaport-js runs itself failed, so nothing was sent. Branch on `code`
- * rather than the message. A revert from the Seaport contract is not this: it
- * is viem's `ContractFunctionExecutionError`, with the decoded Seaport error
- * on its `ContractFunctionRevertedError` cause.
+ * A check seaport-js runs itself failed, so nothing was sent, except with
+ * `APPROVAL_REVERTED`: that approval was mined and reverted, and approvals
+ * before it may have succeeded. Branch on `code` rather than the message. A
+ * revert from the Seaport contract is not this: it is viem's
+ * `ContractFunctionExecutionError`, with the decoded Seaport error on its
+ * `ContractFunctionRevertedError` cause.
  */
 export class SeaportError extends Error {
   readonly code: SeaportErrorCode

@@ -44,6 +44,10 @@ export class MerkleTree {
     }
   }
 
+  /**
+   * The proof for an identifier. An identifier that is not in the tree also
+   * gives an empty array, which is the valid proof for a tree of one.
+   */
   getProof(identifier: bigint): Hex[] {
     // With a duplicate identifier, prove the last copy, as merkletreejs did.
     // Any copy verifies onchain, but this keeps proofs byte-identical to 5.x.
