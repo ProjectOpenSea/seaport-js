@@ -100,6 +100,8 @@ To create an order the offerer approves onchain instead of by signature, as a sm
 
 Each transaction action has `transactionMethods` with `transact()` (send, resolves to the hash), `simulate()`, `estimateGas()` and `buildTransaction()`. A Seaport revert is thrown as viem's `ContractFunctionExecutionError`, whose `ContractFunctionRevertedError` cause names the Seaport error. When one of the library's own checks fails first (an unknown conduit, a missing balance, an order already filled), it throws a `SeaportError` with a `code` to branch on.
 
+To cancel particular orders, pass their `parameters` to `cancelOrders()`. To invalidate orders signed under an offerer's previous counter, use `bulkCancelOrders()`. A counter change does not mark every old order hash as cancelled in `getOrderStatus()`; use `getCounter()` to read the new counter. Wait for a successful transaction receipt before updating your application. See [`examples/cancel-orders.ts`](examples/cancel-orders.ts).
+
 ### Exports
 
 - `@opensea/seaport-js` has `Seaport`, the types, the constants (`ItemType`, `OrderType`, Seaport and conduit addresses, `EIP_712_ORDER_TYPE`) and helpers such as `getOrderHash`, `getMaximumSizeForOrder`, `generateRandomSalt`, `MerkleTree`, `orderToJson` and `orderFromJson`, and `SeaportError`.
@@ -118,6 +120,7 @@ Each example is a TypeScript file in [`examples/`](examples) that CI type-checks
 - [`collection-offer.ts`](examples/collection-offer.ts) offers 10 WETH for any ERC-721 in a collection and fulfills it with a token the fulfiller picks.
 - [`bulk-listing.ts`](examples/bulk-listing.ts) lists three ERC-721s for 10 ETH each with one signature and fulfills one of them.
 - [`partial-fill-erc1155.ts`](examples/partial-fill-erc1155.ts) lists ten units of an ERC-1155 that can be bought in parts, then buys three of them with a marketplace tip.
+- [`cancel-orders.ts`](examples/cancel-orders.ts) cancels a specific order or invalidates previously signed orders by changing the offerer's counter, then reads the result.
 
 Run `npm run typecheck:examples` to check them locally.
 
