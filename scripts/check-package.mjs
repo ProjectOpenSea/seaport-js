@@ -26,15 +26,26 @@ for (const [subpath, target] of Object.entries(pkg.exports)) {
 
 const expected = {
   [pkg.name]: ["Seaport", "ItemType", "getOrderHash", "orderToJson"],
-  [`${pkg.name}/abi`]: ["seaportAbi", "domainRegistryAbi", "erc20Abi"],
+  [`${pkg.name}/abi`]: [
+    "conduitAbi",
+    "conduitControllerAbi",
+    "domainRegistryAbi",
+    "erc1155Abi",
+    "erc20Abi",
+    "erc721Abi",
+    "seaportAbi",
+  ],
 }
 
 for (const [specifier, names] of Object.entries(expected)) {
   const esm = await import(specifier)
   const cjs = require(specifier)
-  for (const name of names) {
-    if (!(name in esm)) failures.push(`ESM ${specifier} lacks ${name}`)
-    if (!(name in cjs)) failures.push(`CJS ${specifier} lacks ${name}`)
+  // Require the known exports in both builds and catch any export that is
+  // present in only one module system.
+  const allNames = new Set([...names, ...Object.keys(esm), ...Object.keys(cjs)])
+  for (const name of allNames) {
+    if (!Object.hasOwn(esm, name)) failures.push(`ESM ${specifier} lacks ${name}`)
+    if (!Object.hasOwn(cjs, name)) failures.push(`CJS ${specifier} lacks ${name}`)
   }
 }
 
