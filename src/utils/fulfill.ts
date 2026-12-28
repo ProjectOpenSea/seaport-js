@@ -1380,9 +1380,13 @@ export const clampUnitsToRemaining = (
  * to fit. So the same listing passed twice transfers once, while two entries for
  * separate units of a partially fillable order (a collection offer filled with a
  * different NFT for each unit) both transfer when both fit in what is left.
+ *
+ * A contract order has no fill status: Seaport asks its offerer to generate the
+ * order again for every entry, so each entry of one is filled.
  */
 export const getEntriesSeaportFills = (
   entries: {
+    order: Order
     orderHash: Hex
     unitsToFill?: bigint
     orderStatus: Pick<OrderStatus, "totalFilled" | "totalSize">
@@ -1391,7 +1395,16 @@ export const getEntriesSeaportFills = (
   const filledInBatch = new Map<string, bigint>()
 
   return entries.map(
-    ({ orderHash, unitsToFill, orderStatus: { totalFilled, totalSize } }) => {
+    ({
+      order,
+      orderHash,
+      unitsToFill,
+      orderStatus: { totalFilled, totalSize },
+    }) => {
+      if (order.parameters.orderType === OrderType.CONTRACT) {
+        return true
+      }
+
       const filled = filledInBatch.get(orderHash) ?? totalFilled
       const units = unitsToFill ? unitsToFill : totalSize - totalFilled
 
