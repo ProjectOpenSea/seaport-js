@@ -4,7 +4,10 @@ export { Seaport } from "./seaport"
 export * from "./types"
 export { getApprovalDedupKey } from "./utils/approval"
 export { generateCriteriaResolvers } from "./utils/criteria"
-export { getAdvancedOrderNumeratorDenominator } from "./utils/fulfill"
+export {
+  getAdvancedOrderNumeratorDenominator,
+  type SeaportFunctionResult,
+} from "./utils/fulfill"
 export { getOrderHash } from "./utils/hash"
 export {
   getMaximumSizeForOrder,
@@ -15,6 +18,7 @@ export {
   isErc721Item,
   isErc1155Item,
   isNativeCurrencyItem,
+  type TimeBasedItemParams,
 } from "./utils/item"
 export {
   orderComponentsFromJson,

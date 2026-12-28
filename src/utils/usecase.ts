@@ -37,8 +37,9 @@ export type Clients = Pick<SeaportConfig, "publicClient" | "walletClient">
  * for example through Seaport's `validate()`. A smart contract account may not
  * be able to produce an offchain signature at all, so requesting one in order
  * to build the order is a hard blocker rather than just a wasted prompt. Pair
- * this with the create action's `orderComponents` to get a ready-to-validate
- * order without any signature request.
+ * this with `{ parameters: orderComponents, signature: "0x" }`, built from the
+ * create action's `orderComponents`, to get an order `validate()` accepts from
+ * the offerer without any signature request.
  *
  * Approvals run sequentially because they are transactions from a single
  * account and take consecutive nonces. Each is awaited to its receipt, and a

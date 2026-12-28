@@ -6,8 +6,13 @@ import { seaport } from "./rpc-provider"
 const offerer = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
 const fulfiller = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 
+// Seaport compares startTime with the block time, and a local fork's clock can
+// be behind this machine's, which is what startTime defaults to.
+const { timestamp: startTime } = await seaport.publicClient.getBlock()
+
 const { executeAllActions } = await seaport.createOrder(
   {
+    startTime,
     offer: [
       {
         amount: parseEther("10"),
@@ -34,4 +39,5 @@ const { executeAllActions: executeAllFulfillActions } =
 
 const hash = await executeAllFulfillActions()
 const receipt = await seaport.publicClient.waitForTransactionReceipt({ hash })
+if (receipt.status !== "success") throw new Error("Fulfillment reverted")
 console.log(`Fulfilled in block ${receipt.blockNumber}`)
