@@ -567,5 +567,217 @@ describeWithFixture(
         )
       }
     })
+
+    it("does not request another approval when the same ERC721 token is listed in multiple bulk orders with a single-token approval", async () => {
+      const {
+        seaport,
+        seaportContract,
+        testErc721,
+        testErc20,
+        accounts,
+        publicClient,
+      } = fixture
+      const [offerer, , fulfiller] = accounts
+      const nftId = 1n
+
+      await testErc721.write.mint([offerer, nftId])
+      await publicClient.waitForTransactionReceipt({
+        hash: await testErc721.write.approve([seaportContract.address, nftId], {
+          account: offerer,
+        }),
+      })
+
+      const ethListing: CreateOrderInput = {
+        startTime: 0n,
+        offer: [
+          {
+            itemType: ItemType.ERC721,
+            token: testErc721.address,
+            identifier: nftId,
+          },
+        ],
+        consideration: [{ amount: parseEther("1"), recipient: offerer }],
+      }
+      const erc20Listing: CreateOrderInput = {
+        startTime: 0n,
+        offer: [
+          {
+            itemType: ItemType.ERC721,
+            token: testErc721.address,
+            identifier: nftId,
+          },
+        ],
+        consideration: [
+          {
+            amount: parseEther("100"),
+            token: testErc20.address,
+            recipient: offerer,
+          },
+        ],
+      }
+
+      const defaultApproval = await seaport.createBulkOrders(
+        [ethListing, erc20Listing],
+        { account: offerer },
+      )
+      expect(defaultApproval.actions.map(action => action.type)).to.deep.equal([
+        "createBulk",
+      ])
+
+      const exact = await seaport.createBulkOrders([ethListing, erc20Listing], {
+        account: offerer,
+        exactApproval: true,
+      })
+      expect(exact.actions.map(action => action.type)).to.deep.equal([
+        "createBulk",
+      ])
+
+      const [signedEthListing] = await exact.executeAllActions()
+      const { executeAllActions: fulfill } = await seaport.fulfillOrder({
+        order: signedEthListing,
+        account: fulfiller,
+      })
+      await publicClient.waitForTransactionReceipt({ hash: await fulfill() })
+
+      expect(await testErc721.read.ownerOf([nftId])).to.equal(fulfiller)
+      expect(
+        await testErc721.read.isApprovedForAll([
+          offerer,
+          seaportContract.address,
+        ]),
+      ).to.be.false
+    })
+
+    it("does not throw SIGNER_CANNOT_APPROVE when another offerer already granted a single-token ERC721 approval", async () => {
+      const { seaport, seaportContract, testErc721, accounts, publicClient } =
+        fixture
+      const [signer, offerer] = accounts
+      const nftId = 1n
+
+      await testErc721.write.mint([offerer, nftId])
+      await publicClient.waitForTransactionReceipt({
+        hash: await testErc721.write.approve([seaportContract.address, nftId], {
+          account: offerer,
+        }),
+      })
+
+      const listing = (price: bigint): CreateOrderInput => ({
+        startTime: 0n,
+        offer: [
+          {
+            itemType: ItemType.ERC721,
+            token: testErc721.address,
+            identifier: nftId,
+          },
+        ],
+        consideration: [{ amount: price, recipient: offerer }],
+      })
+
+      const { actions } = await seaport.createBulkOrders(
+        [listing(parseEther("1")), listing(parseEther("2"))],
+        { account: signer, offerer },
+      )
+
+      expect(actions.map(action => action.type)).to.deep.equal(["createBulk"])
+    })
+
+    it("exactApproval: true approves only the unapproved ERC721 token in a mixed bulk batch", async () => {
+      const { seaport, seaportContract, testErc721, accounts, publicClient } =
+        fixture
+      const [offerer] = accounts
+
+      await testErc721.write.mint([offerer, 1n])
+      await testErc721.write.mint([offerer, 2n])
+      await publicClient.waitForTransactionReceipt({
+        hash: await testErc721.write.approve([seaportContract.address, 1n], {
+          account: offerer,
+        }),
+      })
+
+      const listing = (nftId: bigint, price: bigint): CreateOrderInput => ({
+        startTime: 0n,
+        offer: [
+          {
+            itemType: ItemType.ERC721,
+            token: testErc721.address,
+            identifier: nftId,
+          },
+        ],
+        consideration: [{ amount: price, recipient: offerer }],
+      })
+
+      const { actions } = await seaport.createBulkOrders(
+        [
+          listing(1n, parseEther("1")),
+          listing(1n, parseEther("2")),
+          listing(2n, parseEther("3")),
+        ],
+        { account: offerer, exactApproval: true },
+      )
+
+      const approvalActions = actions.filter(
+        action => action.type === "approval",
+      )
+      expect(approvalActions).to.have.lengthOf(1)
+      expect(approvalActions[0].identifierOrCriteria).to.equal(2n)
+    })
+
+    it("still requires collection approval when a bulk batch combines single-token approved ERC721 token 0 with a wildcard criteria offer", async () => {
+      const { seaport, seaportContract, testErc721, accounts, publicClient } =
+        fixture
+      const [offerer] = accounts
+
+      await testErc721.write.mint([offerer, 0n])
+      await testErc721.write.mint([offerer, 1n])
+      await publicClient.waitForTransactionReceipt({
+        hash: await testErc721.write.approve([seaportContract.address, 0n], {
+          account: offerer,
+        }),
+      })
+
+      const { actions, executeApprovals } = await seaport.createBulkOrders(
+        [
+          {
+            startTime: 0n,
+            offer: [
+              {
+                itemType: ItemType.ERC721,
+                token: testErc721.address,
+                identifier: 0n,
+              },
+            ],
+            consideration: [{ amount: parseEther("1"), recipient: offerer }],
+          },
+          {
+            startTime: 0n,
+            offer: [
+              {
+                itemType: ItemType.ERC721,
+                token: testErc721.address,
+                identifiers: [],
+              },
+            ],
+            consideration: [{ amount: parseEther("2"), recipient: offerer }],
+          },
+        ],
+        { account: offerer },
+      )
+
+      const approvalActions = actions.filter(
+        action => action.type === "approval",
+      )
+      expect(approvalActions).to.have.lengthOf(1)
+      expect(approvalActions[0].itemType).to.equal(
+        ItemType.ERC721_WITH_CRITERIA,
+      )
+
+      await executeApprovals()
+      expect(
+        await testErc721.read.isApprovedForAll([
+          offerer,
+          seaportContract.address,
+        ]),
+      ).to.be.true
+    })
   },
 )
