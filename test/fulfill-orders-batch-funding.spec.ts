@@ -45,6 +45,7 @@ describeWithFixture(
       nftId: bigint,
       amount: string,
       token?: Address,
+      exactApproval = false,
     ) => {
       const { seaport, testErc721 } = fixture
       await testErc721.write.mint([seller, nftId])
@@ -61,7 +62,7 @@ describeWithFixture(
             ],
             consideration: [{ token, amount: parseEther(amount) }],
           },
-          { account: seller },
+          { account: seller, exactApproval },
         )
       ).executeAllActions()
     }
@@ -112,6 +113,103 @@ describeWithFixture(
       expect(await publicClient.getBalance({ address: seller })).to.eq(
         sellerBalance + parseEther("1"),
       )
+    })
+
+    it("asks for the fulfiller's approval of an NFT its seller approved by id", async () => {
+      const { seaport, testErc20, testErc721 } = fixture
+      const nftId = 409n
+      const listing = await listingOf(nftId, "1", undefined, true)
+      const bid = await bidFor(nftId, "2")
+
+      // The seller approved Seaport for this token alone. That approval is the
+      // seller's and is cleared when the listing transfers the token, so the
+      // fulfiller still has to approve Seaport to move it on to the bidder.
+      expect(await testErc721.read.getApproved([nftId])).to.eq(
+        seaport.seaportAddress,
+      )
+      await fulfill([listing, bid])
+
+      expect(await testErc721.read.ownerOf([nftId])).to.eq(bidder)
+      expect(await testErc20.read.balanceOf([fulfiller])).to.eq(parseEther("2"))
+    })
+
+    it("asks for that approval when the bid is a collection offer", async () => {
+      const { seaport, publicClient, testErc20, testErc721 } = fixture
+      const nftId = 410n
+      const listing = await listingOf(nftId, "1", undefined, true)
+      await testErc20.write.mint([bidder, parseEther("2")])
+      const collectionOffer = await (
+        await seaport.createOrder(
+          {
+            startTime: 0n,
+            offer: [{ token: testErc20.address, amount: parseEther("2") }],
+            consideration: [
+              {
+                itemType: ItemType.ERC721,
+                token: testErc721.address,
+                identifiers: [],
+              },
+            ],
+          },
+          { account: bidder },
+        )
+      ).executeAllActions()
+
+      const { executeAllActions } = await seaport.fulfillOrders({
+        fulfillOrderDetails: [
+          { order: listing },
+          {
+            order: collectionOffer,
+            considerationCriteria: [{ identifier: nftId, proof: [] }],
+          },
+        ],
+        account: fulfiller,
+      })
+      const receipt = await publicClient.waitForTransactionReceipt({
+        hash: await executeAllActions(),
+      })
+      expect(receipt.status).to.eq("success")
+      expect(await testErc721.read.ownerOf([nftId])).to.eq(bidder)
+    })
+
+    it("asks for no approval of an NFT the fulfiller holds and approved by id", async () => {
+      const { seaport, testErc721 } = fixture
+      const nftId = 411n
+      await testErc721.write.mint([fulfiller, nftId])
+      await testErc721.write.approve([seaport.seaportAddress, nftId], {
+        account: fulfiller,
+      })
+      const bid = await bidFor(nftId, "2")
+
+      const { actions } = await seaport.fulfillOrders({
+        fulfillOrderDetails: [{ order: bid }],
+        account: fulfiller,
+      })
+      expect(actions.map(({ type }) => type)).to.deep.eq(["exchange"])
+
+      await fulfill([bid])
+      expect(await testErc721.read.ownerOf([nftId])).to.eq(bidder)
+    })
+
+    it("asks for no approval when the fulfiller already approved the collection", async () => {
+      const { seaport, testErc721 } = fixture
+      const nftId = 412n
+      const listing = await listingOf(nftId, "1", undefined, true)
+      const bid = await bidFor(nftId, "2")
+      await testErc721.write.setApprovalForAll([seaport.seaportAddress, true], {
+        account: fulfiller,
+      })
+
+      // Unlike an approval by id, this one is the fulfiller's own and covers
+      // the token as soon as the listing transfers it to them.
+      const { actions } = await seaport.fulfillOrders({
+        fulfillOrderDetails: [{ order: listing }, { order: bid }],
+        account: fulfiller,
+      })
+      expect(actions.map(({ type }) => type)).to.deep.eq(["exchange"])
+
+      await fulfill([listing, bid])
+      expect(await testErc721.read.ownerOf([nftId])).to.eq(bidder)
     })
 
     it("still rejects a batch whose proceeds fall short of what it costs", async () => {
