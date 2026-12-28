@@ -486,6 +486,33 @@ export class Seaport {
       }
     }
 
+    // An ERC721 token holds one approved address, so approving it for one
+    // operator takes it from another. An approval for all is not affected.
+    if (
+      exactApproval &&
+      nonErc20InsufficientApprovals.some(
+        approval =>
+          approval.itemType === ItemType.ERC721 &&
+          formattedOrders.some(
+            ({ operator, balancesAndApprovals }) =>
+              operator !== undefined &&
+              !isAddressEqual(operator, approval.operator) &&
+              balancesAndApprovals.some(
+                item =>
+                  item.itemType === ItemType.ERC721 &&
+                  isAddressEqual(item.token, approval.token) &&
+                  item.identifierOrCriteria === approval.identifierOrCriteria &&
+                  item.approvedAmount < MAX_INT,
+              ),
+          ),
+      )
+    ) {
+      throw new SeaportError(
+        "EXACT_APPROVAL_UNAVAILABLE",
+        "Exact approval is not available when a bulk order lists the same ERC721 token through different conduits: a token has one approved address, so the last approval would replace the others. Approve the collection first, use one conduit, or create the orders without exactApproval.",
+      )
+    }
+
     const erc20InsufficientApprovals = [
       ...erc20OffersByOperator.values(),
     ].flatMap(
@@ -600,6 +627,37 @@ export class Seaport {
       throw new SeaportError(
         "INVALID_AMOUNT",
         "Item amounts cannot be negative",
+      )
+    }
+
+    // Seaport rejects each of these only when the order is filled: a zero item
+    // with MissingItemAmount and an ERC721 amount other than 1 with
+    // InvalidERC721TransferAmount.
+    for (const { itemType, startAmount, endAmount } of [
+      ...offerItems,
+      ...considerationItems,
+    ]) {
+      if (startAmount === 0n && endAmount === 0n) {
+        throw new SeaportError(
+          "INVALID_AMOUNT",
+          "An item amount cannot be zero at both the start and the end of the order",
+        )
+      }
+      if (
+        itemType === ItemType.ERC721 &&
+        (startAmount !== 1n || endAmount !== 1n)
+      ) {
+        throw new SeaportError(
+          "INVALID_AMOUNT",
+          "The amount of an ERC721 item must be 1",
+        )
+      }
+    }
+
+    if (endTime <= startTime) {
+      throw new SeaportError(
+        "INVALID_TIME",
+        `The order's endTime (${endTime}) must be after its startTime (${startTime}). Both are Unix timestamps in seconds.`,
       )
     }
 

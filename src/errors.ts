@@ -13,6 +13,7 @@ export type SeaportErrorCode =
   | "MIXED_CURRENCIES"
   | "INVALID_FEE"
   | "INVALID_AMOUNT"
+  | "INVALID_TIME"
   | "INVALID_UNITS"
   | "INEXACT_TIP"
   | "CRITERIA_TIP_UNSUPPORTED"

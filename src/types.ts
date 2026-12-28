@@ -249,6 +249,11 @@ export type CreateOrderInput = {
   offer: readonly CreateInputItem[]
   consideration: readonly ConsiderationInputItem[]
   counter?: bigint
+  /**
+   * Each fee is charged on all the currency in the order, offer and
+   * consideration together. Only the consideration's share is deducted from its
+   * items. An order with no currency item carries no fees.
+   */
   fees?: readonly Fee[]
   allowPartialFills?: boolean
   restrictedByZone?: boolean
@@ -264,7 +269,11 @@ export type CreateOrderOptions = {
    * contract wallet whose owner signs for it (ERC-1271).
    */
   offerer?: Address
-  /** Approve only what the order needs instead of an unlimited approval. */
+  /**
+   * Approve only what the order needs instead of an unlimited approval. An
+   * ERC1155 has no approval narrower than the whole collection, so it is still
+   * approved with `setApprovalForAll`.
+   */
   exactApproval?: boolean
 }
 
