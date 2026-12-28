@@ -204,14 +204,14 @@ export const mapInputItemToOfferItem = (item: CreateInputItem): OfferItem => {
 
     if ("amount" in item || "endAmount" in item) {
       const { amount, endAmount } = item as {
-        amount: bigint
+        amount?: bigint
         endAmount?: bigint
       }
       return {
         itemType: item.itemType,
         token: item.token,
         identifierOrCriteria: item.identifier,
-        startAmount: amount,
+        startAmount: amount ?? 1n,
         endAmount: endAmount ?? amount ?? 1n,
       }
     }
