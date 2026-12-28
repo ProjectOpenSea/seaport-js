@@ -10,6 +10,7 @@ const CONTRACTS = [
   "Conduit",
   "ConduitController",
   "DomainRegistry",
+  "TestContractOfferer",
   "TestERC20",
   "TestERC20USDC",
   "TestERC20USDT",

@@ -1,5 +1,5 @@
 import type { Address } from "viem"
-import { ItemType } from "../constants"
+import { ItemType, OrderType } from "../constants"
 import { SeaportError } from "../errors"
 import type { InputCriteria, Item, OrderParameters } from "../types"
 import { approvedItemAmount } from "./approval"
@@ -499,7 +499,8 @@ export const validateStandardFulfillBalancesAndApprovals = ({
   offererOperator,
   fulfillerOperator,
   offerItemsGoToFulfiller = true,
-}: Pick<OrderParameters, "offer" | "consideration"> & {
+  orderType,
+}: Pick<OrderParameters, "offer" | "consideration" | "orderType"> & {
   offerCriteria: InputCriteria[]
   considerationCriteria: InputCriteria[]
   offererBalancesAndApprovals: BalancesAndApprovals
@@ -509,14 +510,18 @@ export const validateStandardFulfillBalancesAndApprovals = ({
   fulfillerOperator: Address
   offerItemsGoToFulfiller?: boolean
 }) => {
-  validateOfferBalancesAndApprovals({
-    offer,
-    criterias: offerCriteria,
-    balancesAndApprovals: offererBalancesAndApprovals,
-    timeBasedItemParams,
-    throwOnInsufficientApprovals: true,
-    operator: offererOperator,
-  })
+  // A contract offerer can mint or fetch its items while Seaport fills the
+  // order, so what it holds and approves beforehand decides nothing.
+  if (orderType !== OrderType.CONTRACT) {
+    validateOfferBalancesAndApprovals({
+      offer,
+      criterias: offerCriteria,
+      balancesAndApprovals: offererBalancesAndApprovals,
+      timeBasedItemParams,
+      throwOnInsufficientApprovals: true,
+      operator: offererOperator,
+    })
+  }
 
   // Requirement 2 above only holds while the offered items land with the
   // fulfiller. When they are forwarded to someone else, the fulfiller never
