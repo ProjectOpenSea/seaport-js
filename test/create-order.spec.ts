@@ -1244,7 +1244,7 @@ describeWithFixture("As a user I want to create an order", fixture => {
 
     it("still signs and hashes correctly once frozen", async () => {
       const { seaport } = fixture
-      const { input } = await orderInput()
+      const { offerer, input } = await orderInput()
 
       const { actions, executeAllActions } = await seaport.createOrder(input)
       const createAction = actions[actions.length - 1]
@@ -1253,11 +1253,13 @@ describeWithFixture("As a user I want to create an order", fixture => {
       // Freezing must not break any consumer of the components: the EIP-712
       // payload, the signature, and the order hash all read the same object.
       const payload = await createAction.getMessageToSign()
-      expect(JSON.parse(payload).message.offerer).to.be.a("string")
+      expect(JSON.parse(payload).message.offerer).to.eq(offerer.toLowerCase())
 
       const order = await executeAllActions()
-      expect(order.signature).to.be.a("string")
-      expect(seaport.getOrderHash(order.parameters)).to.be.a("string")
+      expect(await seaport.validate([order]).simulate()).to.eq(true)
+      expect(seaport.getOrderHash(order.parameters)).to.eq(
+        await fixture.seaportContract.read.getOrderHash([order.parameters]),
+      )
       expect(order.parameters).to.deep.equal(createAction.orderComponents)
     })
   })

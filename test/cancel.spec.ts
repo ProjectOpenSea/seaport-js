@@ -11,7 +11,7 @@ import {
 } from "viem"
 import { seaportAbi } from "../src/abi"
 import { ItemType } from "../src/constants"
-import type { CreateOrderInput } from "../src/types"
+import type { CreateOrderInput, TransactionOverrides } from "../src/types"
 import { getTransactionMethods } from "../src/utils/usecase"
 import { OVERRIDE_GAS_LIMIT } from "./utils/constants"
 import { describeWithFixture } from "./utils/setup"
@@ -358,11 +358,13 @@ describeWithFixture("As a user I want to cancel an order", fixture => {
     )
     const order = await executeAllActions()
 
-    const tx = await seaport
-      .cancelOrders([order.parameters], { account: offerer, overrides: {} })
-      .buildTransaction()
+    const build = (overrides?: TransactionOverrides) =>
+      seaport
+        .cancelOrders([order.parameters], { account: offerer, overrides })
+        .buildTransaction()
 
-    expect(tx.to).to.equal(fixture.seaportContract.address)
+    expect(build({})).to.deep.equal(build())
+    expect(build({}).to).to.equal(fixture.seaportContract.address)
   })
 
   it("does not mutate caller arguments array or fail on frozen arguments", async () => {
