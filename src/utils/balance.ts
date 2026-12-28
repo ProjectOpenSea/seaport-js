@@ -1,14 +1,10 @@
-import {
-  type Address,
-  BaseError,
-  ContractFunctionRevertedError,
-  isAddressEqual,
-} from "viem"
+import { type Address, isAddressEqual } from "viem"
 import { erc20Abi, erc721Abi, erc1155Abi } from "../abi/erc"
 import { ItemType } from "../constants"
 import type { InputCriteria, Item } from "../types"
 import { isErc20Item, isErc721Item, isErc1155Item } from "./item"
 import type { Reader } from "./reads"
+import { isExecutionRevert } from "./revert"
 
 export const balanceOf = async (
   owner: Address,
@@ -28,10 +24,7 @@ export const balanceOf = async (
         args: [tokenId],
       })
       .catch((error: unknown) => {
-        if (
-          error instanceof BaseError &&
-          error.walk(e => e instanceof ContractFunctionRevertedError)
-        ) {
+        if (isExecutionRevert(error)) {
           return undefined
         }
         throw error

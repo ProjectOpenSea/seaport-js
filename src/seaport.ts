@@ -9,6 +9,7 @@ import {
   isAddressEqual,
   LimitExceededRpcError,
   parseSignature,
+  ResourceUnavailableRpcError,
   recoverAddress,
   serializeCompactSignature,
   serializeTypedData,
@@ -98,6 +99,7 @@ import {
   totalItemsAmount,
 } from "./utils/order"
 import { batchReads, type Reader } from "./utils/reads"
+import { isExecutionRevert } from "./utils/revert"
 import {
   assertSameChain,
   type Clients,
@@ -145,7 +147,10 @@ const isTransportFailure = (error: unknown) =>
         e instanceof HttpRequestError ||
         e instanceof TimeoutError ||
         e instanceof LimitExceededRpcError ||
-        e instanceof WebSocketRequestError,
+        e instanceof ResourceUnavailableRpcError ||
+        e instanceof WebSocketRequestError ||
+        // A rate limit sent as a JSON-RPC error in an HTTP 200 response.
+        (e as { code?: unknown }).code === 429,
     ),
   )
 
@@ -1729,10 +1734,7 @@ export class Seaport {
       // is left to propagate untouched.
       // Any revert qualifies, since some nodes strip the panic data. A failure
       // that is not a revert is rethrown without another call.
-      const reverted =
-        error instanceof BaseError &&
-        error.walk(e => e instanceof ContractFunctionRevertedError)
-      if (!reverted) {
+      if (!isExecutionRevert(error)) {
         throw error
       }
 
