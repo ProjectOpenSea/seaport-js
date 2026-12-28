@@ -590,7 +590,9 @@ describe("mapTipAmountsFromUnitsToFill zero-totalSize resolution", () => {
   }
 
   it("throws given a raw totalSize of 0, which is why fulfillStandardOrder resolves it first", () => {
-    expect(() => mapTipAmountsFromUnitsToFill([tip(100n)], 1n, 0n)).to.throw()
+    expect(() => mapTipAmountsFromUnitsToFill([tip(100n)], 1n, 0n)).to.throw(
+      RangeError,
+    )
   })
 
   it("scales the tip by the order's maximum size once totalSize is resolved away from 0", () => {

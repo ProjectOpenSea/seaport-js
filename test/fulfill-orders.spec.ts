@@ -2145,15 +2145,5 @@ describeWithFixture(
         })
       })
     })
-
-    // TODO
-    describe("Special use cases", () => {
-      it("Can fulfill dutch auction orders", () => {})
-      it("Can fulfill criteria based orders", () => {})
-      it("Can fulfill a single order", () => {})
-      it("Can fulfill bundle orders", () => {})
-      it("Can fulfill swap orders", () => {})
-      it("Can partially fulfill orders", () => {})
-    })
   },
 )
