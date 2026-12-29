@@ -1,6 +1,7 @@
 import { expect } from "chai"
 import { type Address, parseEther } from "viem"
 import { ItemType, MAX_INT } from "../src/constants"
+import { SeaportError } from "../src/errors"
 import type {
   CreateOrderInput,
   CurrencyItem,
@@ -12,6 +13,18 @@ import {
   verifyBalancesAfterFulfill,
 } from "./utils/balance"
 import { describeWithFixture } from "./utils/setup"
+
+/** Expects a proof that does not match the item to be refused up front. */
+const refuses = async (promise: Promise<unknown>) => {
+  const error = await promise.then(
+    () => undefined,
+    (e: unknown) => e,
+  )
+  expect(error, "expected a SeaportError INVALID_CRITERIA").to.be.instanceOf(
+    SeaportError,
+  )
+  expect((error as SeaportError).code).to.eq("INVALID_CRITERIA")
+}
 
 describeWithFixture(
   "As a user I want to buy now or accept an offer for orders with criteria based items",
@@ -495,30 +508,18 @@ describeWithFixture(
 
             const order = await executeAllActions()
 
-            const { actions: revertedActions } = await seaport.fulfillOrder({
-              order,
-              offerCriteria: [
-                {
-                  identifier: nftId2,
-                  proof: new MerkleTree([nftId2]).getProof(nftId2),
-                },
-              ],
-              account: fulfiller,
-            })
-
-            expect(revertedActions.length).to.eq(1)
-
-            const revertedFulfill = revertedActions[0]
-
-            expect(revertedFulfill).to.deep.equal({
-              type: "exchange",
-              transactionMethods: revertedFulfill.transactionMethods,
-            })
-
-            // Nft with ID 2 was not in the initial set of valid identifiers
-            await expect(
-              revertedFulfill.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError("InvalidProof")
+            await refuses(
+              seaport.fulfillOrder({
+                order,
+                offerCriteria: [
+                  {
+                    identifier: nftId2,
+                    proof: new MerkleTree([nftId2]).getProof(nftId2),
+                  },
+                ],
+                account: fulfiller,
+              }),
+            )
 
             const ownerToTokenToIdentifierBalances =
               await getBalancesForFulfillOrder(
@@ -586,30 +587,18 @@ describeWithFixture(
 
             const order = await executeAllActions()
 
-            const { actions: revertedActions } = await seaport.fulfillOrder({
-              order,
-              offerCriteria: [
-                {
-                  identifier: nftId2,
-                  proof: new MerkleTree([nftId2]).getProof(nftId2),
-                },
-              ],
-              account: fulfiller,
-            })
-
-            expect(revertedActions.length).to.eq(1)
-
-            const revertedFulfill = revertedActions[0]
-
-            expect(revertedFulfill).to.deep.equal({
-              type: "exchange",
-              transactionMethods: revertedFulfill.transactionMethods,
-            })
-
-            // Nft with ID 2 was not in the initial set of valid identifiers
-            await expect(
-              revertedFulfill.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError("InvalidProof")
+            await refuses(
+              seaport.fulfillOrder({
+                order,
+                offerCriteria: [
+                  {
+                    identifier: nftId2,
+                    proof: new MerkleTree([nftId2]).getProof(nftId2),
+                  },
+                ],
+                account: fulfiller,
+              }),
+            )
 
             const ownerToTokenToIdentifierBalances =
               await getBalancesForFulfillOrder(
@@ -693,21 +682,36 @@ describeWithFixture(
                 fulfiller,
               )
 
-            const { actions: revertedActions } = await seaport.fulfillOrder({
+            await refuses(
+              seaport.fulfillOrder({
+                order,
+
+                offerCriteria: [
+                  {
+                    identifier: nftId2,
+                    proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
+                  },
+                ],
+                account: fulfiller,
+              }),
+            )
+
+            const { actions } = await seaport.fulfillOrder({
               order,
 
               offerCriteria: [
                 {
-                  identifier: nftId2,
-                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
+                  identifier: nftId3,
+                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
                 },
               ],
+
               account: fulfiller,
             })
 
-            expect(revertedActions.length).to.eq(2)
+            expect(actions.length).to.eq(2)
 
-            const approvalAction = revertedActions[0]
+            const approvalAction = actions[0]
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
@@ -729,33 +733,7 @@ describeWithFixture(
               ]),
             ).to.eq(MAX_INT)
 
-            const revertedFulfill = revertedActions[1]
-
-            expect(revertedFulfill).to.be.deep.equal({
-              type: "exchange",
-              transactionMethods: revertedFulfill.transactionMethods,
-            })
-
-            await expect(
-              revertedFulfill.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError("InvalidProof")
-
-            const { actions } = await seaport.fulfillOrder({
-              order,
-
-              offerCriteria: [
-                {
-                  identifier: nftId3,
-                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
-                },
-              ],
-
-              account: fulfiller,
-            })
-
-            expect(actions.length).to.eq(1)
-
-            const action = actions[0]
+            const action = actions[1]
 
             expect(action).to.deep.equal({
               type: "exchange",
@@ -832,23 +810,38 @@ describeWithFixture(
                 fulfiller,
               )
 
-            const { actions: revertedActions } = await seaport.fulfillOrder({
+            await refuses(
+              seaport.fulfillOrder({
+                order,
+                considerationCriteria: [
+                  {
+                    identifier: nftId2,
+                    proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
+                  },
+                ],
+                account: fulfiller,
+              }),
+            )
+
+            const { actions } = await seaport.fulfillOrder({
               order,
+
               considerationCriteria: [
                 {
-                  identifier: nftId2,
-                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
+                  identifier: nftId3,
+                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
                 },
               ],
+
               account: fulfiller,
             })
 
-            const approvalAction = revertedActions[0]
+            const approvalAction = actions[0]
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
               token: testErc721.address,
-              identifierOrCriteria: nftId2,
+              identifierOrCriteria: nftId3,
               itemType: ItemType.ERC721_WITH_CRITERIA,
               transactionMethods: approvalAction.transactionMethods,
               operator: seaport.seaportAddress,
@@ -866,7 +859,7 @@ describeWithFixture(
             ).to.be.true
 
             // We also need to approve ERC-20 as we send that out as fees..
-            const secondApprovalAction = revertedActions[1]
+            const secondApprovalAction = actions[1]
 
             expect(secondApprovalAction).to.deep.equal({
               type: "approval",
@@ -888,31 +881,7 @@ describeWithFixture(
               ]),
             ).to.eq(MAX_INT)
 
-            const revertedFulfillAction = revertedActions[2]
-
-            expect(revertedFulfillAction).to.be.deep.equal({
-              type: "exchange",
-              transactionMethods: revertedFulfillAction.transactionMethods,
-            })
-
-            await expect(
-              revertedFulfillAction.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError("InvalidProof")
-
-            const { actions } = await seaport.fulfillOrder({
-              order,
-
-              considerationCriteria: [
-                {
-                  identifier: nftId3,
-                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
-                },
-              ],
-
-              account: fulfiller,
-            })
-
-            const fulfillAction = actions[0]
+            const fulfillAction = actions[2]
 
             const hash = await fulfillAction.transactionMethods.transact()
 
@@ -1233,30 +1202,18 @@ describeWithFixture(
 
             const order = await executeAllActions()
 
-            const { actions: revertedActions } = await seaport.fulfillOrder({
-              order,
-              offerCriteria: [
-                {
-                  identifier: nftId2,
-                  proof: new MerkleTree([nftId2]).getProof(nftId2),
-                },
-              ],
-              account: fulfiller,
-            })
-
-            expect(revertedActions.length).to.eq(1)
-
-            const revertedFulfill = revertedActions[0]
-
-            expect(revertedFulfill).to.deep.equal({
-              type: "exchange",
-              transactionMethods: revertedFulfill.transactionMethods,
-            })
-
-            // Nft with ID 2 was not in the initial set of valid identifiers
-            await expect(
-              revertedFulfill.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError("InvalidProof")
+            await refuses(
+              seaport.fulfillOrder({
+                order,
+                offerCriteria: [
+                  {
+                    identifier: nftId2,
+                    proof: new MerkleTree([nftId2]).getProof(nftId2),
+                  },
+                ],
+                account: fulfiller,
+              }),
+            )
 
             const { actions } = await seaport.fulfillOrder({
               order,
@@ -1318,21 +1275,36 @@ describeWithFixture(
 
             const order = await executeAllActions()
 
-            const { actions: revertedActions } = await seaport.fulfillOrder({
+            await refuses(
+              seaport.fulfillOrder({
+                order,
+
+                offerCriteria: [
+                  {
+                    identifier: nftId2,
+                    proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
+                  },
+                ],
+                account: fulfiller,
+              }),
+            )
+
+            const { actions } = await seaport.fulfillOrder({
               order,
 
               offerCriteria: [
                 {
-                  identifier: nftId2,
-                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
+                  identifier: nftId3,
+                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
                 },
               ],
+
               account: fulfiller,
             })
 
-            expect(revertedActions.length).to.eq(2)
+            expect(actions.length).to.eq(2)
 
-            const approvalAction = revertedActions[0]
+            const approvalAction = actions[0]
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
@@ -1354,33 +1326,7 @@ describeWithFixture(
               ]),
             ).to.eq(MAX_INT)
 
-            const revertedFulfill = revertedActions[1]
-
-            expect(revertedFulfill).to.be.deep.equal({
-              type: "exchange",
-              transactionMethods: revertedFulfill.transactionMethods,
-            })
-
-            await expect(
-              revertedFulfill.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError("InvalidProof")
-
-            const { actions } = await seaport.fulfillOrder({
-              order,
-
-              offerCriteria: [
-                {
-                  identifier: nftId3,
-                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
-                },
-              ],
-
-              account: fulfiller,
-            })
-
-            expect(actions.length).to.eq(1)
-
-            const action = actions[0]
+            const action = actions[1]
 
             expect(action).to.deep.equal({
               type: "exchange",
@@ -1435,21 +1381,36 @@ describeWithFixture(
 
             const order = await executeAllActions()
 
-            const { actions: revertedActions } = await seaport.fulfillOrder({
+            await refuses(
+              seaport.fulfillOrder({
+                order,
+
+                offerCriteria: [
+                  {
+                    identifier: nftId2,
+                    proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
+                  },
+                ],
+                account: fulfiller,
+              }),
+            )
+
+            const { actions } = await seaport.fulfillOrder({
               order,
 
               offerCriteria: [
                 {
-                  identifier: nftId2,
-                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
+                  identifier: nftId3,
+                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
                 },
               ],
+
               account: fulfiller,
             })
 
-            expect(revertedActions.length).to.eq(2)
+            expect(actions.length).to.eq(2)
 
-            const approvalAction = revertedActions[0]
+            const approvalAction = actions[0]
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
@@ -1471,33 +1432,7 @@ describeWithFixture(
               ]),
             ).to.eq(MAX_INT)
 
-            const revertedFulfill = revertedActions[1]
-
-            expect(revertedFulfill).to.be.deep.equal({
-              type: "exchange",
-              transactionMethods: revertedFulfill.transactionMethods,
-            })
-
-            await expect(
-              revertedFulfill.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError("InvalidProof")
-
-            const { actions } = await seaport.fulfillOrder({
-              order,
-
-              offerCriteria: [
-                {
-                  identifier: nftId3,
-                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
-                },
-              ],
-
-              account: fulfiller,
-            })
-
-            expect(actions.length).to.eq(1)
-
-            const action = actions[0]
+            const action = actions[1]
 
             expect(action).to.deep.equal({
               type: "exchange",
@@ -1560,23 +1495,38 @@ describeWithFixture(
 
             const order = await executeAllActions()
 
-            const { actions: revertedActions } = await seaport.fulfillOrder({
+            await refuses(
+              seaport.fulfillOrder({
+                order,
+                considerationCriteria: [
+                  {
+                    identifier: nftId2,
+                    proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
+                  },
+                ],
+                account: fulfiller,
+              }),
+            )
+
+            const { actions } = await seaport.fulfillOrder({
               order,
+
               considerationCriteria: [
                 {
-                  identifier: nftId2,
-                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId2),
+                  identifier: nftId3,
+                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
                 },
               ],
+
               account: fulfiller,
             })
 
-            const approvalAction = revertedActions[0]
+            const approvalAction = actions[0]
 
             expect(approvalAction).to.deep.equal({
               type: "approval",
               token: testErc1155.address,
-              identifierOrCriteria: nftId2,
+              identifierOrCriteria: nftId3,
               itemType: ItemType.ERC1155_WITH_CRITERIA,
               transactionMethods: approvalAction.transactionMethods,
               operator: seaport.seaportAddress,
@@ -1594,7 +1544,7 @@ describeWithFixture(
             ).to.be.true
 
             // We also need to approve ERC-20 as we send that out as fees..
-            const secondApprovalAction = revertedActions[1]
+            const secondApprovalAction = actions[1]
 
             expect(secondApprovalAction).to.deep.equal({
               type: "approval",
@@ -1616,31 +1566,7 @@ describeWithFixture(
               ]),
             ).to.eq(MAX_INT)
 
-            const revertedFulfillAction = revertedActions[2]
-
-            expect(revertedFulfillAction).to.be.deep.equal({
-              type: "exchange",
-              transactionMethods: revertedFulfillAction.transactionMethods,
-            })
-
-            await expect(
-              revertedFulfillAction.transactionMethods.transact(),
-            ).to.be.revertedWithCustomError("InvalidProof")
-
-            const { actions } = await seaport.fulfillOrder({
-              order,
-
-              considerationCriteria: [
-                {
-                  identifier: nftId3,
-                  proof: new MerkleTree([nftId, nftId3]).getProof(nftId3),
-                },
-              ],
-
-              account: fulfiller,
-            })
-
-            const fulfillAction = actions[0]
+            const fulfillAction = actions[2]
 
             await fixture.publicClient.waitForTransactionReceipt({
               hash: await fulfillAction.transactionMethods.transact(),
@@ -1786,51 +1712,24 @@ describeWithFixture(
 
           const order = await executeAllActions()
 
-          const { actions: revertedActions } = await seaport.fulfillOrder({
-            order,
-            offerCriteria: [
-              {
-                identifier: nftId2,
-                proof: new MerkleTree([nftId2]).getProof(nftId2),
-              },
-            ],
-            considerationCriteria: [
-              {
-                identifier: nftId2,
-                proof: new MerkleTree([nftId2, nftId3]).getProof(nftId2),
-              },
-            ],
-            account: fulfiller,
-          })
-
-          expect(revertedActions.length).to.eq(2)
-
-          const approvalAction = revertedActions[0]
-
-          expect(approvalAction).to.deep.equal({
-            type: "approval",
-            token: testErc721.address,
-            identifierOrCriteria: nftId2,
-            itemType: ItemType.ERC721_WITH_CRITERIA,
-            transactionMethods: approvalAction.transactionMethods,
-            operator: seaport.seaportAddress,
-          })
-
-          await fixture.publicClient.waitForTransactionReceipt({
-            hash: await approvalAction.transactionMethods.transact(),
-          })
-
-          const revertedFulfill = revertedActions[1]
-
-          expect(revertedFulfill).to.deep.equal({
-            type: "exchange",
-            transactionMethods: revertedFulfill.transactionMethods,
-          })
-
-          // Nft with ID 2 was not in the initial set of valid identifiers in the offer
-          await expect(
-            revertedFulfill.transactionMethods.transact(),
-          ).to.be.revertedWithCustomError("InvalidProof")
+          await refuses(
+            seaport.fulfillOrder({
+              order,
+              offerCriteria: [
+                {
+                  identifier: nftId2,
+                  proof: new MerkleTree([nftId2]).getProof(nftId2),
+                },
+              ],
+              considerationCriteria: [
+                {
+                  identifier: nftId2,
+                  proof: new MerkleTree([nftId2, nftId3]).getProof(nftId2),
+                },
+              ],
+              account: fulfiller,
+            }),
+          )
 
           const { actions } = await seaport.fulfillOrder({
             order,
@@ -1849,9 +1748,24 @@ describeWithFixture(
             account: fulfiller,
           })
 
-          expect(actions.length).to.eq(1)
+          expect(actions.length).to.eq(2)
 
-          const action = actions[0]
+          const approvalAction = actions[0]
+
+          expect(approvalAction).to.deep.equal({
+            type: "approval",
+            token: testErc721.address,
+            identifierOrCriteria: nftId2,
+            itemType: ItemType.ERC721_WITH_CRITERIA,
+            transactionMethods: approvalAction.transactionMethods,
+            operator: seaport.seaportAddress,
+          })
+
+          await fixture.publicClient.waitForTransactionReceipt({
+            hash: await approvalAction.transactionMethods.transact(),
+          })
+
+          const action = actions[1]
 
           expect(action).to.deep.equal({
             type: "exchange",

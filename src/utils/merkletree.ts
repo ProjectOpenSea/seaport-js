@@ -11,6 +11,17 @@ const hashSortedPair = (a: Hex, b: Hex): Hex =>
   keccak256(BigInt(a) <= BigInt(b) ? concat([a, b]) : concat([b, a]))
 
 /**
+ * Whether a proof shows that an identifier is part of a non-zero criteria root,
+ * checked the way Seaport does.
+ */
+export const isProofForRoot = (
+  identifier: bigint,
+  proof: readonly Hex[],
+  root: bigint,
+): boolean =>
+  BigInt(proof.reduce(hashSortedPair, hashIdentifier(identifier))) === root
+
+/**
  * Merkle tree over token identifiers, for criteria-based items.
  *
  * Leaves are `keccak256` of each identifier as a 32 byte word, sorted
