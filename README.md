@@ -122,6 +122,7 @@ Each example is a TypeScript file in [`examples/`](examples) that CI type-checks
 - [`bulk-listing.ts`](examples/bulk-listing.ts) lists three ERC-721s for 10 ETH each with one signature and fulfills one of them.
 - [`partial-fill-erc1155.ts`](examples/partial-fill-erc1155.ts) lists ten units of an ERC-1155 that can be bought in parts, then buys three of them with a marketplace tip.
 - [`cancel-orders.ts`](examples/cancel-orders.ts) cancels a specific order or invalidates previously signed orders by changing the offerer's counter, then reads the result.
+- [`order-json.ts`](examples/order-json.ts) serializes an order to JSON and restores its bigint fields without losing precision or changing its order hash. It can run without a wallet or RPC connection: `npx tsx --tsconfig examples/tsconfig.json examples/order-json.ts`.
 
 Run `npm run typecheck:examples` to check them locally.
 
