@@ -88,6 +88,7 @@ import {
   getSummedTokenAndIdentifierAmounts,
   isCurrencyItem,
   isErc20Item,
+  validateChangingAmount,
 } from "./utils/item"
 import {
   areAllCurrenciesSame,
@@ -317,7 +318,8 @@ export class Seaport {
    *                        it with the block time, so a fill right after creation can revert with `InvalidTime` when
    *                        the chain is behind; pass an earlier time to avoid that.
    * @param input.endTime The end time of the order. Defaults to "never end".
-   *                      It is HIGHLY recommended to pass in an explicit end time
+   *                      It is HIGHLY recommended to pass in an explicit end time. An order with an item whose
+   *                      `endAmount` differs from its `amount` needs one, or it throws
    * @param input.offer The items you are willing to offer. This is a condensed version of the Seaport struct OfferItem for convenience.
    *                    An NFT item with `identifiers: []` matches any token in the collection (a collection offer), so
    *                    check that a filtered list of identifiers is not empty before passing it.
@@ -667,6 +669,10 @@ export class Seaport {
         "INVALID_TIME",
         `The order's endTime (${endTime}) must be after its startTime (${startTime}). Both are Unix timestamps in seconds.`,
       )
+    }
+
+    for (const item of [...offerItems, ...considerationItems]) {
+      validateChangingAmount(item, { startTime, endTime })
     }
 
     if (

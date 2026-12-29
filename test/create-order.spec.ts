@@ -1585,6 +1585,7 @@ describeWithFixture(
               recipient: offerer,
             },
           ],
+          ...(endAmount ? { endTime: 4_102_444_800n } : {}),
           fees: [{ recipient: zone, basisPoints }],
         }
       }

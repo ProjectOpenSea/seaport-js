@@ -1,4 +1,5 @@
-import { ItemType } from "../constants"
+import { ItemType, MAX_INT } from "../constants"
+import { SeaportError } from "../errors"
 import type { InputCriteria, Item, Order, OrderParameters } from "../types"
 import { getItemToCriteriaMap } from "./criteria"
 import { findGcd } from "./gcd"
@@ -28,6 +29,36 @@ export type TimeBasedItemParams = {
   currentBlockTimestamp: bigint
   ascendingAmountTimestampBuffer: number
 } & Pick<OrderParameters, "startTime" | "endTime">
+
+const changingAmountOverflow = (
+  { startAmount, endAmount }: Pick<Item, "startAmount" | "endAmount">,
+  duration: bigint,
+) =>
+  new SeaportError(
+    "INVALID_TIME",
+    `Seaport cannot calculate an item amount that changes from ${startAmount} to ${endAmount} over ${duration} seconds: it multiplies the amount by the duration, which overflows a uint256 and reverts. An order whose amounts change over time needs an endTime, or an earlier one.`,
+  )
+
+/**
+ * Rejects an item whose amount changes over a duration too long for Seaport to
+ * calculate it. Seaport derives the current amount as
+ * `(startAmount * remaining + endAmount * elapsed) / duration` and reverts when
+ * that sum does not fit in a uint256, as with an order that never ends. It skips
+ * the calculation for a constant amount, which can go with any duration.
+ */
+export const validateChangingAmount = (
+  item: Pick<Item, "startAmount" | "endAmount">,
+  { startTime, endTime }: Pick<OrderParameters, "startTime" | "endTime">,
+) => {
+  const { startAmount, endAmount } = item
+  const duration = endTime - startTime
+  if (
+    startAmount !== endAmount &&
+    (startAmount * duration > MAX_INT || endAmount * duration > MAX_INT)
+  ) {
+    throw changingAmountOverflow(item, duration)
+  }
+}
 
 export const getPresentItemAmount = ({
   startAmount,
@@ -70,15 +101,19 @@ export const getPresentItemAmount = ({
     startTime
 
   const remaining = duration - elapsed
+  const weightedAmount = startAmount * remaining + endAmount * elapsed
+
+  // Seaport's own sum, which reverts past a uint256 (see
+  // validateChangingAmount). It is not calculated for a constant amount.
+  if (startAmount !== endAmount && weightedAmount > MAX_INT) {
+    throw changingAmountOverflow({ startAmount, endAmount }, duration)
+  }
 
   // Adjust amounts based on current time
   // For offer items, we round down
   // For consideration items, we round up
   return (
-    (startAmount * remaining +
-      endAmount * elapsed +
-      (isConsiderationItem ? duration - 1n : 0n)) /
-    duration
+    (weightedAmount + (isConsiderationItem ? duration - 1n : 0n)) / duration
   )
 }
 
