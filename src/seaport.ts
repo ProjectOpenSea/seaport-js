@@ -85,6 +85,7 @@ import {
 } from "./utils/fulfill"
 import { getOrderHash, toTypedOrderComponents } from "./utils/hash"
 import {
+  getMaximumSizeForOrder,
   getSummedTokenAndIdentifierAmounts,
   isCurrencyItem,
   isErc20Item,
@@ -740,6 +741,42 @@ export class Seaport {
             ) ?? [])
         : []),
     ]
+
+    // A criteria item resolves to one ERC721 token per fill, and Seaport
+    // rejects any other transfer amount with InvalidERC721TransferAmount. So a
+    // criteria item of amount N above 1 can only be filled one token per fill,
+    // which needs partial fills and amounts, fees included, that split the
+    // order into exactly N units. Amounts that change over time are not checked.
+    const isPartialOrder =
+      orderType === OrderType.PARTIAL_OPEN ||
+      orderType === OrderType.PARTIAL_RESTRICTED
+    let orderUnits: bigint | undefined
+    for (const { itemType, startAmount, endAmount } of [
+      ...offerItems,
+      ...considerationItemsWithFees,
+    ]) {
+      if (
+        itemType !== ItemType.ERC721_WITH_CRITERIA ||
+        startAmount !== endAmount ||
+        startAmount <= 1n
+      ) {
+        continue
+      }
+
+      orderUnits ??= getMaximumSizeForOrder({
+        parameters: {
+          offer: offerItems,
+          consideration: considerationItemsWithFees,
+        },
+      } as Pick<Order, "parameters">)
+
+      if (!isPartialOrder || orderUnits !== startAmount) {
+        throw new SeaportError(
+          "INVALID_AMOUNT",
+          `An ERC721 criteria item of amount ${startAmount} can only be filled one token per fill, so the order must allow partial fills and split into exactly ${startAmount} units, fees included. This order ${isPartialOrder ? "" : "does not allow partial fills and "}splits into ${orderUnits} unit(s). Set \`allowPartialFills\` and use amounts that divide by ${startAmount} after fees, or create one order per token.`,
+        )
+      }
+    }
 
     const approvalActions: ApprovalAction[] = []
     let insufficientApprovals: InsufficientApprovals = []
