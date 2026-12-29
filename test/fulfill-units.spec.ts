@@ -75,7 +75,8 @@ describe("units-to-fill validation (getAdvancedOrderNumeratorDenominator)", () =
 })
 
 // Seaport only accepts a fill short of the whole order on a PARTIAL order type;
-// a FULL order type reverts it with PartialFillsNotEnabledForOrder.
+// a FULL order type reverts it with PartialFillsNotEnabledForOrder, and a
+// contract order with BadFraction.
 describe("units-to-fill on orders that do not allow partial fills", () => {
   // 10 units of an ERC1155 for 10 ETH, so maxUnits is 10.
   const withOrderType = (orderType: OrderType): Order => {
@@ -86,7 +87,11 @@ describe("units-to-fill on orders that do not allow partial fills", () => {
     }
   }
 
-  for (const orderType of [OrderType.FULL_OPEN, OrderType.FULL_RESTRICTED]) {
+  for (const orderType of [
+    OrderType.FULL_OPEN,
+    OrderType.FULL_RESTRICTED,
+    OrderType.CONTRACT,
+  ]) {
     it(`rejects part of a ${OrderType[orderType]} order`, () => {
       expect(() =>
         getAdvancedOrderNumeratorDenominator(withOrderType(orderType), 5n),

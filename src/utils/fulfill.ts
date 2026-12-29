@@ -428,6 +428,7 @@ export function fulfillStandardOrder(
   exactApproval: boolean,
 ): OrderUseCase<ExchangeAction<boolean>> {
   assertNoCriteriaTips(tips)
+  assertNoContractOrderTips(order, tips)
 
   if (unitsToFill) {
     unitsToFill = clampUnitsToRemaining(unitsToFill, { totalFilled, totalSize })
@@ -742,7 +743,10 @@ export function fulfillAvailableOrders({
 }): OrderUseCase<
   ExchangeAction<SeaportFunctionResult<"fulfillAvailableAdvancedOrders">>
 > {
-  ordersMetadata.forEach(({ tips }) => assertNoCriteriaTips(tips))
+  ordersMetadata.forEach(({ order, tips }) => {
+    assertNoCriteriaTips(tips)
+    assertNoContractOrderTips(order, tips)
+  })
 
   // Drop the orders that cannot be filled instead of throwing on the first one.
   // Every array built below is indexed by position in this list, so the
@@ -1250,6 +1254,24 @@ export function generateFulfillOrdersFulfillments(
 }
 
 /**
+ * Rejects a tip on a contract order. Seaport asks the offerer contract to
+ * generate exactly the items it is given, so it reverts with
+ * ConsiderationLengthNotEqualToTotalOriginal when a consideration item is
+ * appended, and in a batch that takes every other order down too.
+ */
+const assertNoContractOrderTips = (
+  { parameters: { orderType } }: Pick<Order, "parameters">,
+  tips: ConsiderationItem[],
+) => {
+  if (orderType === OrderType.CONTRACT && tips.length > 0) {
+    throw new SeaportError(
+      "CONTRACT_ORDER_TIP_UNSUPPORTED",
+      "Tips cannot be added to a contract order: Seaport only fills one with the consideration items the order lists. Send the tip in a separate transaction instead.",
+    )
+  }
+}
+
+/**
  * Maps tips to consideration items. A tip that is zero for the whole order
  * pays nobody, and Seaport rejects it with MissingItemAmount, so it is dropped
  * the way createOrder drops a fee that rounds to zero.
@@ -1434,12 +1456,14 @@ export const getAdvancedOrderNumeratorDenominator = (
 
     // Seaport reverts any fill short of the whole order on a FULL order type
     // (OrderValidator._doesNotSupportPartialFills) with
-    // PartialFillsNotEnabledForOrder, even inside fulfillAvailableAdvancedOrders,
-    // so surface that here instead of building a transaction that reverts.
+    // PartialFillsNotEnabledForOrder, and on a contract order with BadFraction,
+    // even inside fulfillAvailableAdvancedOrders, so surface that here instead
+    // of building a transaction that reverts.
     if (
       unitsToFill < maxUnits &&
       (order.parameters.orderType === OrderType.FULL_OPEN ||
-        order.parameters.orderType === OrderType.FULL_RESTRICTED)
+        order.parameters.orderType === OrderType.FULL_RESTRICTED ||
+        order.parameters.orderType === OrderType.CONTRACT)
     ) {
       throw new SeaportError(
         "INVALID_UNITS",
