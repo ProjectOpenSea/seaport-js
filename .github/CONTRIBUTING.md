@@ -27,7 +27,7 @@ npm run build
 npm run check:package
 ```
 
-`npm run build` runs tsdown, which writes ESM (`lib/*.js`, `lib/*.d.ts`) and CommonJS (`lib/*.cjs`, `lib/*.d.cts`) for the two entry points in the `exports` map. `npm run check:package` loads the result through that map in both module systems, checks no built file imports `seaport-core`, and type-checks `scripts/package-smoke/consumer.ts` against the built declarations as an ESM and a CommonJS consumer. CI runs both.
+`npm run build` runs tsdown, which writes ESM (`lib/*.js`, `lib/*.d.ts`) and CommonJS (`lib/*.cjs`, `lib/*.d.cts`) for the two entry points in the `exports` map. `npm run check:package` loads the result through that map in both module systems, checks no built file imports `seaport-core`, and type-checks `scripts/package-smoke/consumer.ts` against the built declarations as an ESM and a CommonJS consumer. It also checks that npm will include every file in `lib/` in the published tarball. CI runs both.
 
 ## Contract ABIs
 
