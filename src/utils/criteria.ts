@@ -2,6 +2,7 @@ import { Side } from "../constants"
 import { SeaportError } from "../errors"
 import type { CriteriaResolver, InputCriteria, Item, Order } from "../types"
 import { isCriteriaItem } from "./item"
+import { isProofForRoot } from "./merkletree"
 
 export const generateCriteriaResolvers = ({
   orders,
@@ -63,14 +64,23 @@ export const generateCriteriaResolvers = ({
         )
       }
 
+      const { identifier, proof } = inputCriteria
+      const root = item.identifierOrCriteria
+
+      if (root !== 0n && !isProofForRoot(identifier, proof, root)) {
+        throw new SeaportError(
+          "INVALID_CRITERIA",
+          `The proof for token ${identifier} of ${item.token} does not match the item's criteria. Either the item does not accept that token, or the proof was built from a different list of identifiers.`,
+        )
+      }
+
       return {
         orderIndex: BigInt(orderIndex),
         index: BigInt(index),
         side,
-        identifier: inputCriteria.identifier,
+        identifier,
         // A zero root accepts any identifier and takes no proof.
-        criteriaProof:
-          item.identifierOrCriteria === 0n ? [] : inputCriteria.proof,
+        criteriaProof: root === 0n ? [] : proof,
       }
     })
 
