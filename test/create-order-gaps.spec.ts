@@ -48,10 +48,14 @@ describeWithFixture("Creating orders: terms, conduits and signers", fixture => {
     await fixture.testErc721.write.mint([offerer, nftId])
   })
 
+  // An order whose amounts change over time needs an end time (2100-01-01).
+  const endTime = 4_102_444_800n
+
   const listing = (
     price: { amount: bigint; endAmount?: bigint } = { amount: parseEther("1") },
   ): CreateOrderInput => ({
     startTime: 0n,
+    endTime,
     offer: [
       {
         itemType: ItemType.ERC721,
@@ -146,6 +150,7 @@ describeWithFixture("Creating orders: terms, conduits and signers", fixture => {
   describe("an offer whose amount descends", () => {
     const bid = (): CreateOrderInput => ({
       startTime: 0n,
+      endTime,
       offer: [{ token: fixture.testErc20.address, amount: 10n, endAmount: 5n }],
       consideration: [
         {

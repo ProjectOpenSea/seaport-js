@@ -85,11 +85,18 @@ describeWithFixture(
         })
 
         it("keeps an item that is zero at only one end", async () => {
+          const endTime = 4_102_444_800n
           await create(
-            listing({ consideration: [{ amount: 0n, endAmount: 100n }] }),
+            listing({
+              endTime,
+              consideration: [{ amount: 0n, endAmount: 100n }],
+            }),
           )
           await create(
-            listing({ consideration: [{ amount: 100n, endAmount: 0n }] }),
+            listing({
+              endTime,
+              consideration: [{ amount: 100n, endAmount: 0n }],
+            }),
           )
         })
 

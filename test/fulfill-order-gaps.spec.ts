@@ -352,6 +352,7 @@ describeWithFixture(
     it("prices an ascending listing from zero with a fee", async () => {
       const { consideration } = (
         await create({
+          endTime: 4_102_444_800n,
           consideration: [
             { amount: 0n, endAmount: parseEther("1"), recipient: offerer },
           ],
