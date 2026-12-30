@@ -1275,21 +1275,53 @@ export const mapTipsToConsiderationItems = (
     })
 
 /**
- * Rejects an order that offers the native token. Seaport cannot pull it from
- * the offerer, so filling one reverts with InvalidNativeOfferItem, and in a
- * batch that takes every other order down too. matchOrders can fill one,
- * because its caller supplies the value. A contract order can offer it.
+ * Rejects an order that reverts in Seaport however it is filled, and in a batch
+ * takes every other order down too. createOrder does not sign the last two, but
+ * an order can come from elsewhere:
+ *
+ * - One that offers the native token, with InvalidNativeOfferItem: Seaport
+ *   cannot pull it from the offerer. matchOrders can fill one, because its
+ *   caller supplies the value.
+ * - One with an item that is zero from start to end, with MissingItemAmount.
+ * - A restricted one with no zone, with InvalidRestrictedOrder: Seaport asks
+ *   the zone to authorize the fill, and the zero address answers nothing.
+ *
+ * None of this applies to a contract order, whose offerer generates the items
+ * during the fill.
  */
-export const assertNoNativeOffer = ({
-  parameters: { offer, orderType },
+export const assertSeaportCanFill = ({
+  parameters: { offer, consideration, orderType, zone },
 }: Pick<Order, "parameters">) => {
-  if (
-    orderType !== OrderType.CONTRACT &&
-    offer.some(({ itemType }) => itemType === ItemType.NATIVE)
-  ) {
+  if (orderType === OrderType.CONTRACT) {
+    return
+  }
+
+  if (offer.some(({ itemType }) => itemType === ItemType.NATIVE)) {
     throw new SeaportError(
       "NATIVE_OFFER_UNSUPPORTED",
       "An order that offers the native token can only be filled with matchOrders or matchAdvancedOrders. Offer a wrapped token such as WETH instead.",
+    )
+  }
+
+  if (
+    [...offer, ...consideration].some(
+      ({ startAmount, endAmount }) => startAmount === 0n && endAmount === 0n,
+    )
+  ) {
+    throw new SeaportError(
+      "INVALID_AMOUNT",
+      "This order cannot be filled: Seaport rejects an item whose amount is zero at both the start and the end of the order",
+    )
+  }
+
+  if (
+    (orderType === OrderType.FULL_RESTRICTED ||
+      orderType === OrderType.PARTIAL_RESTRICTED) &&
+    isAddressEqual(zone, zeroAddress)
+  ) {
+    throw new SeaportError(
+      "MISSING_ZONE",
+      "This order cannot be filled: it is restricted, so Seaport asks its zone to authorize the fill, but it has no zone",
     )
   }
 }

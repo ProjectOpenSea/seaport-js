@@ -803,11 +803,12 @@ describeWithFixture("As a user I want to create an order", fixture => {
     })
 
     it("cannot be filled by anyone when its zone is the zero address", async () => {
-      const { seaport, accounts } = fixture
+      const { seaport, seaportContract, accounts } = fixture
       const [offerer, , fulfiller] = accounts
 
       // Built unrestricted, then signed as restricted with no zone: the order
-      // createOrder would have returned before it checked for a zone.
+      // createOrder would have returned before it checked for a zone. Sent
+      // straight to Seaport, because fulfillOrder refuses it too.
       const { actions, executeApprovals } = await seaport.createOrder({
         ...restrictedListing(),
         restrictedByZone: false,
@@ -824,13 +825,12 @@ describeWithFixture("As a user I want to create an order", fixture => {
       }
 
       for (const account of [fulfiller, offerer]) {
-        const { executeAllActions } = await seaport.fulfillOrder({
-          order,
-          account,
-        })
-        await expect(executeAllActions()).to.be.revertedWithCustomError(
-          "InvalidRestrictedOrder",
-        )
+        await expect(
+          seaportContract.simulate.fulfillOrder([order, zeroHash], {
+            account,
+            value: parseEther("1"),
+          }),
+        ).to.be.rejectedWith("InvalidRestrictedOrder")
       }
     })
 
