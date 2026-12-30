@@ -68,7 +68,7 @@ import {
 } from "./utils/balanceAndApprovalCheck"
 import { getBulkOrderTree } from "./utils/eip712/bulk-orders"
 import {
-  assertNoNativeOffer,
+  assertSeaportCanFill,
   assertUnitsToFillIsPositive,
   type FulfillOrdersMetadata,
   fulfillAvailableOrders,
@@ -1300,7 +1300,7 @@ export class Seaport {
     }
 
     assertUnitsToFillIsPositive(unitsToFill)
-    assertNoNativeOffer(order)
+    assertSeaportCanFill(order)
 
     const { parameters: orderParameters } = order
     const { offerer, offer, consideration } = orderParameters
@@ -1478,7 +1478,7 @@ export class Seaport {
 
     for (const { order, unitsToFill } of fulfillOrderDetails) {
       assertUnitsToFillIsPositive(unitsToFill)
-      assertNoNativeOffer(order)
+      assertSeaportCanFill(order)
     }
 
     const fulfiller = this._getAccount(account)
