@@ -33,15 +33,17 @@ export type SeaportErrorCode =
   | "FULFILLER_INSUFFICIENT_BALANCE"
   | "BALANCE_CHECK_FAILED"
   | "APPROVAL_REVERTED"
+  | "APPROVAL_REPLACED"
   | "DOMAIN_INDEX_OUT_OF_RANGE"
 
 /**
  * A check seaport-js runs itself failed, so nothing was sent, except with
- * `APPROVAL_REVERTED`: that approval was mined and reverted, and approvals
- * before it may have succeeded. Branch on `code` rather than the message. A
- * revert from the Seaport contract is not this: it is viem's
- * `ContractFunctionExecutionError`, with the decoded Seaport error on its
- * `ContractFunctionRevertedError` cause.
+ * `APPROVAL_REVERTED` (that approval was mined and reverted) and
+ * `APPROVAL_REPLACED` (another transaction took its nonce, as when the user
+ * cancels it in their wallet): approvals before it may have succeeded. Branch
+ * on `code` rather than the message. A revert from the Seaport contract is not
+ * this: it is viem's `ContractFunctionExecutionError`, with the decoded Seaport
+ * error on its `ContractFunctionRevertedError` cause.
  */
 export class SeaportError extends Error {
   readonly code: SeaportErrorCode

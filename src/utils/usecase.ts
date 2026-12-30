@@ -8,6 +8,7 @@ import {
   decodeFunctionResult,
   encodeFunctionData,
   getContractError,
+  type Hash,
   type Hex,
   keccak256,
   slice,
@@ -42,8 +43,9 @@ export type Clients = Pick<SeaportConfig, "publicClient" | "walletClient">
  * the offerer without any signature request.
  *
  * Approvals run sequentially because they are transactions from a single
- * account and take consecutive nonces. Each is awaited to its receipt, and a
- * reverted approval throws, because what follows depends on it.
+ * account and take consecutive nonces. Each is awaited to its receipt, and an
+ * approval that reverted, or that was cancelled or replaced in the wallet,
+ * throws, because what follows depends on it.
  *
  * Note that this grants the approvals and then stops, so abandoning the flow
  * afterwards leaves them standing with no order behind them. With the default
@@ -62,11 +64,26 @@ export const executeApprovals = async <
     const action = actions[i]
     if (action.type === "approval") {
       const hash = await action.transactionMethods.transact()
+      // When another transaction takes the approval's nonce, viem resolves with
+      // that transaction's receipt, and a cancellation succeeds. Only a
+      // "repriced" (sped up) replacement is still the same approval.
+      const replacements: Hash[] = []
       const receipt = await publicClient.waitForTransactionReceipt({
         hash,
         confirmations,
         timeout,
+        onReplaced: ({ reason, transaction }) => {
+          if (reason !== "repriced") {
+            replacements.push(transaction.hash)
+          }
+        },
       })
+      if (replacements.length > 0) {
+        throw new SeaportError(
+          "APPROVAL_REPLACED",
+          `The approval of ${action.operator} for ${action.token} was not made: transaction ${hash} was cancelled or replaced by ${replacements[0]}.`,
+        )
+      }
       if (receipt.status !== "success") {
         throw new SeaportError(
           "APPROVAL_REVERTED",
