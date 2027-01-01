@@ -15,6 +15,7 @@ import { domainRegistryAbi } from "../../src/abi"
 import {
   DOMAIN_REGISTRY_ADDRESS,
   ItemType,
+  MAX_INT,
   OrderType,
 } from "../../src/constants"
 import { SeaportError } from "../../src/errors"
@@ -267,7 +268,7 @@ describe("balanceOf", () => {
     expect(error).to.eq(failure)
   })
 
-  it("assumes the larger end of an ERC1155 criteria item with no identifier", async () => {
+  it("assumes an ERC1155 criteria item with no identifier is covered, whatever its amount", async () => {
     for (const [startAmount, endAmount] of [
       [10n, 1n],
       [1n, 10n],
@@ -278,7 +279,7 @@ describe("balanceOf", () => {
           item(ItemType.ERC1155_WITH_CRITERIA, 0n, { startAmount, endAmount }),
           {} as never,
         ),
-      ).to.eq(10n)
+      ).to.eq(MAX_INT)
     }
   })
 })
