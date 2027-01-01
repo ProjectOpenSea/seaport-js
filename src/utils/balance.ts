@@ -1,6 +1,6 @@
 import { type Address, isAddressEqual } from "viem"
 import { erc20Abi, erc721Abi, erc1155Abi } from "../abi/erc"
-import { ItemType } from "../constants"
+import { ItemType, MAX_INT } from "../constants"
 import type { InputCriteria, Item } from "../types"
 import { isErc20Item, isErc721Item, isErc1155Item } from "./item"
 import type { Reader } from "./reads"
@@ -50,11 +50,9 @@ export const balanceOf = async (
   if (isErc1155Item(item.itemType)) {
     if (item.itemType === ItemType.ERC1155_WITH_CRITERIA && !criteria) {
       // We don't have a good way to determine the balance of an erc1155 criteria item unless explicit
-      // identifiers are provided, so just assume the offerer has sufficient balance
-      // biome-ignore lint/complexity/useMathMinMax: Math.max does not take bigint
-      return item.startAmount > item.endAmount
-        ? item.startAmount
-        : item.endAmount
+      // identifiers are provided, so just assume the offerer has sufficient balance. The item's own
+      // amount is not enough: items with the same token and criteria are checked against their sum.
+      return MAX_INT
     }
 
     return reader.readContract({
